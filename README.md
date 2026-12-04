@@ -1,44 +1,83 @@
-# SysTool — Java 8 零侵入本地 JVM 诊断 TUI 工具
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/logo-light.svg" />
+    <img alt="SYSTOOL" src="./docs/logo-light.svg" width="320" />
+  </picture>
 
-SysTool 是一款面向 Linux 与 macOS 的纯终端（TUI）Java 8 本地 JVM 诊断与问题排查工具，打包后仅单文件约 1MB，同时支持无头 CLI 一键巡检、离线 HTML 报告导出以及兼容 OpenAI Chat Completions 协议的流式 AI 辅助诊断与多轮终端咨询。
+  <p>
+    <strong>Sys</strong>tem &amp; JVM <strong>Tool</strong>kit — Zero-Intrusion Java 8 Local JVM Diagnostics TUI
+  </p>
 
-## 核心特性
+  <h3>A single-JAR terminal toolkit combining 10 diagnostic views, offline inspection, and a streaming AI harness.</h3>
 
-- **10 大终端交互视图**
-  - `[1] 应用发现`：按 CPU / 均 CPU / RSS / PID 排序与过滤，展示深度系统资源、FD/Swap/cgroup 与脱敏命令行
-  - `[2] 一键体检`：多维度健康评分与风险项汇总，回车直达对应排查视图
-  - `[3] JStack`：线程状态过滤、关键字搜索、线程池健康画像与离线堆栈导入
-  - `[4] CPU 热点`：识别高 CPU 线程与热点方法栈帧
-  - `[5] 锁分析`：死锁检测、真实锁竞争归因与条件等待切换
-  - `[6] 堆栈对比`：多帧堆栈采集与对比，定位持续 `RUNNABLE` / `BLOCKED` 卡死线程
-  - `[7] GC 采样`：支持后台持续录制（`jstat` 优先，受限自动降级读取 GC 日志）与停顿统计
-  - `[8] 网络聚合`：下游端点、上游 IP、本地监听端口与原始明细四维聚合
-  - `[9] 堆直方图`：手动安全触发（绝不带 `:live` 触发 Full GC）及两次快照增长 Diff
-  - `[0] 容量调优`：结合宿主机内存/CPU/VM 混部数量评估启动参数并给出推荐配置
-- **无头巡检与 HTML 报告**：支持 `--inspect`、`--inspect-all`、`--tune` 直接命令行输出并导出单文件离线 HTML 报告。
-- **AI 流式诊断与只读工具 Harness（无新增第三方依赖）**
-  - 按 **`I`**：收集除堆直方图外的全部运行态信息，流式输出 AI 诊断报告，并支持携带上下文多轮追问；
-  - 按 **`C`**：随时开启独立多轮技术对话（适配内网黑屏环境调用内网 OpenAI 兼容服务）；
-  - 内置严格只读白名单工具 Harness（`list_java_processes`、`get_host_resources`、`inspect_jvm_process`、`run_readonly_cmd`），不经 `sh -c` 直调、拦截写操作与敏感凭证路径，支持 **`t` / `Ctrl+T`** 一键开关。
+  <p>
+    <a href="./README_zh.md">简体中文</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#ai-diagnostics--read-only-harness">AI Harness</a> ·
+    <a href="#keybindings">Keybindings</a> ·
+    <a href="#local-demo-target-agentapp">Demo Target</a>
+  </p>
 
-## 环境要求
+  <p>
+    <img alt="Java 8+" src="https://img.shields.io/badge/Java-8%2B-orange?style=flat-square" />
+    <img alt="Platform" src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS-blue?style=flat-square" />
+    <img alt="Single JAR" src="https://img.shields.io/badge/Single%20JAR-%3C%201MB-0F766E?style=flat-square" />
+    <img alt="AI Streaming" src="https://img.shields.io/badge/AI-OpenAI%20%2F%20DeepSeek-6366F1?style=flat-square" />
+    <img alt="Read-Only Harness" src="https://img.shields.io/badge/Security-Read--Only%20Harness-16A34A?style=flat-square" />
+  </p>
+</div>
 
-- JDK 8+（用于编译及调用本地 `jps` / `jstat` / `jstack` / `jmap`）
-- Maven 3.x（构建可执行 JAR）
+---
 
-## 快速开始
+**SysTool** is a cross-platform Java 8 terminal UI (TUI) and CLI diagnostic toolkit for local JVM troubleshooting on Linux and macOS. Packaged into a single executable JAR under `1 MB`, it requires zero agent injection and includes OpenAI Chat Completions streaming AI diagnostics plus a strict read-only tool harness.
 
-### 1. 构建
+## Features
+
+- **10 Interactive TUI Views**
+  - `[1] Process Discovery`: Sort and filter local JVMs by `CPU%`, average CPU, `RSS`, or `PID`, with deep OS resource details, FD / Swap / cgroup limits, and masked command lines.
+  - `[2] Health Check`: Multi-dimensional risk scoring with jump-to-view shortcuts.
+  - `[3] JStack`: Thread state filtering, text search, thread-pool health summaries, and offline dump import.
+  - `[4] Hot Threads`: CPU-consuming thread attribution and hot stack frames.
+  - `[5] Lock Analysis`: Deadlock detection, real monitor contention grouping, and optional condition-wait inspection.
+  - `[6] Stack Diff`: Multi-frame sampling to pinpoint stuck `RUNNABLE` or `BLOCKED` threads.
+  - `[7] GC Monitor`: Background continuous recording (`jstat` primary with read-only GC log fallback) and pause statistics.
+  - `[8] Network`: 4-way aggregation across remote endpoints, hosts, listening ports, and raw connections.
+  - `[9] Heap Histogram`: On-demand safe sampling (never uses `:live` to avoid triggering Full GC) with snapshot diffing.
+  - `[0] Capacity Tuning`: Evaluates host memory/CPU headroom across co-located JVMs and suggests tuned flags.
+- **Headless CLI & Offline HTML Reports**: Run `--inspect`, `--inspect-all`, or `--tune` to print summaries and export self-contained HTML reports with inline SVG charts.
+
+## AI Diagnostics & Read-Only Harness
+
+Built in pure Java 8 over standard `HttpURLConnection` with zero extra framework dependencies, supporting SSE streaming and OpenAI Function Calling:
+
+- **Target AI Diagnosis (`I`)**: Automatically collects all non-heap runtime data (process/OS health, risk check, JStack & pools, locks, hot threads, stack diff, GC, network, and VM tuning) for streaming diagnosis, and supports multi-turn follow-up questions with full context retained.
+- **Standalone Multi-Turn Chat (`C`)**: Open a persistent terminal chat modal anytime without locking a JVM—ideal for air-gapped or intranet terminals connected to internal OpenAI-compatible endpoints. Export transcripts to Markdown with `w`.
+- **Strict Read-Only Tool Harness**: Lets the model inspect live host/JVM state via 4 built-in read-only tools (toggle anytime with **`t`** or **`Ctrl+T`**):
+  - `list_java_processes`: Lists running local JVMs and resource usage.
+  - `get_host_resources`: Reads effective/available memory, Swap, CPU cores, and 1m load average.
+  - `inspect_jvm_process`: Runs non-heap multi-dimensional inspection for a given PID.
+  - `run_readonly_cmd`: Executes a single allowlisted read-only OS/JDK binary directly via `ProcessBuilder` (**never via `sh -c`**), blocking shell metacharacters, write flags, blocking interactive flags, and sensitive credential paths (`.ssh`, `/etc/shadow`, `.env`, etc.), with output masking and an 8s timeout.
+
+## Requirements
+
+- **JDK 8+** (for compiling and invoking local `jps` / `jstat` / `jstack` / `jmap`)
+- **Maven 3.x** (to build the shaded JAR)
+
+## Quick Start
+
+### 1. Build
 
 ```bash
 mvn clean package
 ```
 
-构建完成后生成可执行单文件：`target/systool.jar`。
+This produces the self-contained executable JAR at `target/systool.jar`.
 
-### 2. 配置 AI 接口（可选，默认对接 DeepSeek 公网地址）
+### 2. Configure AI Endpoint (Optional, defaults to DeepSeek)
 
-在项目根目录创建 `.env.local`（已被 `.gitignore` 忽略，不会泄露密钥）：
+Create `.env.local` in the repository root (ignored by `.gitignore`):
 
 ```bash
 SYSTOOL_AI_URL="https://api.deepseek.com/v1/chat/completions"
@@ -46,19 +85,19 @@ SYSTOOL_AI_KEY="sk-your-api-key"
 SYSTOOL_AI_MODEL="deepseek-chat"
 ```
 
-内网环境可将 `SYSTOOL_AI_URL` 修改为内网 OpenAI Chat Completions 兼容地址（支持根域名、`/v1` 或完整 `/v1/chat/completions`）；也可通过环境变量或 CLI 参数 `--ai-url` / `--ai-key` / `--ai-model` 覆盖。
+For intranet deployments, point `SYSTOOL_AI_URL` to your internal OpenAI Chat Completions endpoint (supports base URLs, `/v1`, or full `/v1/chat/completions`). Values can also be overridden via environment variables or `--ai-url` / `--ai-key` / `--ai-model`.
 
-### 3. 启动与停止
+### 3. Start & Stop
 
 ```bash
-# 启动 TUI（首次未构建会自动 mvn package；加 --build 强制重编译）
+# Launch the TUI (auto-builds if JAR is missing; pass --build to force rebuild)
 ./start.sh
 
-# 其他终端中优雅停止
+# Gracefully stop from another terminal
 ./stop.sh
 ```
 
-常用无头命令行示例：
+Headless CLI examples:
 
 ```bash
 java -jar target/systool.jar --inspect <PID>
@@ -66,30 +105,30 @@ java -jar target/systool.jar --inspect-all
 java -jar target/systool.jar --tune
 ```
 
-## 常用 TUI 快捷键
+## Keybindings
 
-| 快捷键 | 说明 |
+| Key | Action |
 | :--- | :--- |
-| `←` / `→` 或 `0-9` | 切换诊断视图 |
-| `↑` / `↓` 或 `j` / `k` | 移动光标或滚动详情 |
-| `Tab` | 切换列表 / 详情焦点（AI 弹窗内切换输入 / 浏览模式） |
-| `Enter` | `[1]` 应用发现页锁定目标；AI 弹窗浏览态切入输入 |
-| `I`（大写） | 对选中/锁定应用执行 AI 流式辅助诊断（排除堆直方图） |
-| `C`（大写） | 打开独立的 AI 多轮对话窗口（黑屏内网自由咨询） |
-| `t` / `Ctrl+T` | 在 AI 弹窗内一键开关只读系统/JVM 工具能力 |
-| `r` / `e` / `?` / `q` | 刷新当前视图 / 导出 HTML / 查看帮助 / 退出 |
+| `←` / `→` or `0-9` | Switch diagnostic views |
+| `↑` / `↓` or `j` / `k` | Move cursor or scroll details |
+| `Tab` | Toggle list/detail focus (or input/browse mode inside AI modals) |
+| `Enter` | Lock target process in `[1]`; enter input mode in AI browse view |
+| `I` (uppercase) | Run streaming AI diagnosis (non-heap data) for the target JVM |
+| `C` (uppercase) | Open standalone multi-turn AI chat modal |
+| `t` / `Ctrl+T` | Toggle read-only tool harness inside AI modals |
+| `r` / `e` / `?` / `q` | Refresh / Export HTML / Help / Quit |
 
-## 本地调试靶机 (`agentApp/`)
+## Local Demo Target (agentApp)
 
-仓库内附带独立的零依赖 Java 8 模拟应用 `agentApp/`（模拟线程池波动、CPU 热点、锁竞争/可选死锁、Minor GC 与本地回环连接），便于本地调试 SysTool：
+A standalone zero-dependency Java 8 mock application is included under `agentApp/` (simulating thread pool activity, controlled CPU hotspots, mild lock contention / optional deadlock, Minor GC, and loopback connections) for testing SysTool locally:
 
 ```bash
-# 启动后台模拟 JVM（默认监听 127.0.0.1:18080）
+# Start background mock JVM (listens on 127.0.0.1:18080 by default)
 ./agentApp/start.sh
 
-# 可选：开启真实死锁或指定端口
+# Optional: enable a real deadlock or custom port
 JAVA_OPTS="-Dagent.deadlock=true -Dagent.port=18081" ./agentApp/start.sh
 
-# 停止模拟 JVM
+# Stop mock JVM
 ./agentApp/stop.sh
 ```
