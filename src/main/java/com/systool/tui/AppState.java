@@ -173,36 +173,59 @@ public class AppState {
         this.selectedProcess = proc;
         if (changed) {
             this.gcRecording = false;
-            this.selectedDeepResource = null;
-            this.deepLoadedPid = -1;
-            this.riskResult = null;
-            this.riskCursor = 0;
-            this.threadDump = null;
-            this.jstackCursor = 0;
-            this.jstackDetailScroll = 0;
-            this.hotThreadReport = null;
-            this.hotCursor = 0;
-            this.lockAnalysis = null;
-            this.lockCursor = 0;
-            this.diffPool.clear();
-            this.stackDiffResult = null;
-            this.diffCursor = 0;
-            this.gcSamples.clear();
-            this.gcSourceDescription = "";
-            this.gcSummary = null;
-            this.gcCursor = 0;
-            this.networkResult = null;
-            this.networkCursor = 0;
-            this.heapSnapshot = null;
-            this.previousHeapSnapshot = null;
-            this.heapDiffResult = null;
-            this.hostTuningReport = this.hostTuningReport;
-            this.heapCursor = 0;
-            this.aiSession = null;
-            this.aiModalScroll = 0;
-            this.aiModalAutoFollow = true;
-            this.aiModalLastMaxScroll = 0;
+            if (this.selectedDeepResource == null || this.selectedDeepResource.getPid() != proc.getPid()) {
+                this.selectedDeepResource = null;
+                this.deepLoadedPid = -1;
+            }
+            resetTargetDiagnosticCaches();
         }
+    }
+
+    /**
+     * 解除当前已锁定的目标进程并清空其关联诊断缓存。
+     */
+    public synchronized void unlockTargetProcess() {
+        this.selectedProcess = null;
+        this.gcRecording = false;
+        resetTargetDiagnosticCaches();
+    }
+
+    public boolean isTargetLocked(int pid) {
+        JavaProcessInfo proc = this.selectedProcess;
+        return proc != null && proc.getPid() == pid;
+    }
+
+    private void resetTargetDiagnosticCaches() {
+        this.riskResult = null;
+        this.riskCursor = 0;
+        this.riskDetailScroll = 0;
+        this.threadDump = null;
+        this.jstackCursor = 0;
+        this.jstackDetailScroll = 0;
+        this.hotThreadReport = null;
+        this.hotCursor = 0;
+        this.hotDetailScroll = 0;
+        this.lockAnalysis = null;
+        this.lockCursor = 0;
+        this.lockDetailScroll = 0;
+        this.diffPool.clear();
+        this.stackDiffResult = null;
+        this.diffCursor = 0;
+        this.diffDetailScroll = 0;
+        this.gcSamples.clear();
+        this.gcSourceDescription = "";
+        this.gcSummary = null;
+        this.gcCursor = 0;
+        this.networkResult = null;
+        this.networkCursor = 0;
+        this.heapSnapshot = null;
+        this.previousHeapSnapshot = null;
+        this.heapDiffResult = null;
+        this.heapCursor = 0;
+        this.aiSession = null;
+        this.aiModalScroll = 0;
+        this.aiModalAutoFollow = true;
+        this.aiModalLastMaxScroll = 0;
     }
 
     public boolean isReadOnlyMode() {

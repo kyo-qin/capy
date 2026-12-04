@@ -50,8 +50,7 @@ public final class ProcessListView {
                 int idx = start + i;
                 JavaProcessInfo p = list.get(idx);
                 boolean selected = (idx == cursor);
-                boolean locked = state.getSelectedProcess() != null
-                        && state.getSelectedProcess().getPid() == p.getPid();
+                boolean locked = state.isTargetLocked(p.getPid());
                 String mark = locked ? "★" : (selected ? ">" : " ");
                 String rowText = formatRow(
                         mark + p.getPid(),
@@ -68,15 +67,21 @@ public final class ProcessListView {
                 canvas.drawPaddedText(innerX, rowY + i, rowText, fg, bg, innerW, selected || locked);
             }
         }
-        canvas.drawText(innerX, layout.leftY + layout.leftH - 2,
-                "Enter:锁定目标  I:AI诊断  s:切排序  /:过滤  r:刷新",
-                Theme.FG_MUTED, Theme.BG_BASE, innerW, false);
-
-        // 右侧/下方：当前选中进程的深度资源与系统/容器体检详情
         JavaProcessInfo focused = list.isEmpty()
                 ? state.getSelectedProcess()
                 : list.get(Math.min(state.getProcessCursor(), list.size() - 1));
-        String rightTitle = focused == null ? "进程资源详情" : "深度资源与体检 - PID " + focused.getPid();
+        boolean focusedLocked = focused != null && state.isTargetLocked(focused.getPid());
+        String footerHint = focusedLocked
+                ? "Enter:取消锁定  2-9/→:诊断视图  I:AI诊断  s:切排序  /:过滤  r:刷新"
+                : "Enter:锁定目标  I:AI诊断  s:切排序  /:过滤  r:刷新";
+        canvas.drawText(innerX, layout.leftY + layout.leftH - 2,
+                footerHint,
+                Theme.FG_MUTED, Theme.BG_BASE, innerW, false);
+
+        // 右侧/下方：当前选中进程的深度资源与系统/容器体检详情
+        String rightTitle = focused == null
+                ? "进程资源详情"
+                : ("深度资源与体检 - PID " + focused.getPid() + (focusedLocked ? " [★已锁定]" : ""));
         canvas.drawBox(layout.rightX, layout.rightY, layout.rightW, layout.rightH, rightTitle, state.isDetailFocus());
         if (focused == null) {
             return;
@@ -140,7 +145,7 @@ public final class ProcessListView {
                 lines.add("监听端口: " + deep.getListeningPorts());
             }
         } else {
-            lines.add("深度资源: 正在按需拉取（或按 Enter 锁定目标后加载）...");
+            lines.add("深度资源: 正在按需拉取...");
         }
         lines.add("完整命令(已脱敏): " + SensitiveArgMasker.maskCommandLine(
                 p.getCommandLine(), state.isExportMaskSensitive()));

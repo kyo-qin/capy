@@ -177,17 +177,26 @@ public class TuiApp {
         // 第 0 行：顶栏状态
         canvas.fillRect(0, 0, w, 1, Theme.BG_HEADER);
         JavaProcessInfo proc = state.getSelectedProcess();
+        String prefix = " SysTool VM 诊断台 | ";
         String targetStr = proc == null
-                ? "未锁定目标"
-                : ("PID:" + proc.getPid() + " " + proc.getAppName()
+                ? "[未锁定目标]"
+                : ("★ 已锁定 PID:" + proc.getPid() + " " + proc.getAppName()
                 + " CPU:" + FormatUtils.formatPercent(proc.getCpuPercent())
                 + " RSS:" + FormatUtils.formatKb(proc.getRssKb()));
         String badges = (state.isReadOnlyMode() ? " [只读降级模式]" : "")
                 + (state.isGcRecording() ? " [GC录制中]" : "");
-        String topLeft = " SysTool VM 诊断台 | " + targetStr + badges;
+        String statusText = proc == null ? targetStr : (targetStr + badges);
         String topRight = OsDetector.getOsType().getDisplayName() + " " + OsDetector.getOsArch() + " ";
         int rightW = Math.min(20, DisplayWidthUtils.displayWidth(topRight));
-        canvas.drawText(0, 0, topLeft, Theme.FG_PRIMARY, Theme.BG_HEADER, Math.max(1, w - rightW - 1), true);
+        int maxLeftW = Math.max(1, w - rightW - 1);
+        int prefixW = DisplayWidthUtils.displayWidth(prefix);
+        canvas.drawText(0, 0, prefix, Theme.FG_PRIMARY, Theme.BG_HEADER, maxLeftW, true);
+        int remainW = maxLeftW - prefixW;
+        if (remainW > 0) {
+            canvas.drawText(prefixW, 0, statusText,
+                    proc == null ? Theme.FG_MUTED : Theme.FG_SUCCESS,
+                    Theme.BG_HEADER, remainW, proc != null);
+        }
         if (w > rightW + 4) {
             canvas.drawText(w - rightW, 0, topRight, Theme.FG_ACCENT, Theme.BG_HEADER, rightW, false);
         }
@@ -603,15 +612,35 @@ public class TuiApp {
         }
     }
 
+    /**
+     * 切换指定目标进程的锁定状态，保持当前视图不自动跳转。
+     *
+     * @return true 表示切换后处于已锁定状态，false 表示已取消锁定或参数无效
+     */
+    public static boolean toggleTargetLock(AppState state, JavaProcessInfo proc) {
+        if (state == null || proc == null) {
+            return false;
+        }
+        if (state.isTargetLocked(proc.getPid())) {
+            state.unlockTargetProcess();
+            state.showToast("已取消锁定: " + proc.getAppName() + " (PID " + proc.getPid() + ")", 2500L);
+            return false;
+        }
+        state.lockTargetProcess(proc);
+        state.showToast("已锁定目标: " + proc.getAppName() + " (PID " + proc.getPid()
+                + ") | 按 2-9 或 → 切诊断页，I 触发 AI 诊断", 3500L);
+        return true;
+    }
+
     private void handleEnter() {
         int tab = state.getActiveTab();
         if (tab == 0) {
             List<JavaProcessInfo> list = ViewUtils.filterAndSortProcesses(state);
             if (!list.isEmpty()) {
                 JavaProcessInfo proc = list.get(Math.min(state.getProcessCursor(), list.size() - 1));
-                state.lockTargetProcess(proc);
-                state.showToast("已锁定目标: " + proc.getAppName() + " (PID " + proc.getPid() + ")", 2500L);
-                switchToTab(1);
+                if (toggleTargetLock(state, proc)) {
+                    triggerDeepResourceIfNeeded(proc);
+                }
             }
         } else if (tab == 1 && state.getRiskResult() != null) {
             List<RiskItem> items = state.getRiskResult().getItems();
@@ -624,10 +653,7 @@ public class TuiApp {
             if (!evals.isEmpty()) {
                 VmTuningEvaluation ev = evals.get(Math.min(state.getTuningCursor(), evals.size() - 1));
                 if (ev.getProcess() != null) {
-                    state.lockTargetProcess(ev.getProcess());
-                    state.showToast("已锁定目标: " + ev.getProcess().getAppName()
-                            + " (PID " + ev.getProcess().getPid() + ")", 2500L);
-                    switchToTab(1);
+                    toggleTargetLock(state, ev.getProcess());
                 }
             }
         }

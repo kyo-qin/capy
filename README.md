@@ -133,7 +133,7 @@ java -jar target/systool.jar --tune
 | `←` / `→` or `0-9` | Switch diagnostic views |
 | `↑` / `↓` or `j` / `k` | Move cursor or scroll details |
 | `Tab` | Toggle list/detail focus (or input/browse mode inside AI modals) |
-| `Enter` | Lock target process in `[1]`; enter input mode in AI browse view |
+| `Enter` | Lock/unlock target process in `[1]`/`[0]`; enter input mode in AI browse view |
 | `I` (uppercase) | Run streaming AI diagnosis (non-heap data) for the target JVM |
 | `C` (uppercase) | Open standalone multi-turn AI chat modal |
 | `t` / `Ctrl+T` | Toggle read-only tool harness inside AI modals |

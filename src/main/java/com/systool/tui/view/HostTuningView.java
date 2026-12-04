@@ -61,7 +61,7 @@ public final class HostTuningView {
         canvas.drawText(x + 17 + barW, y + 3, overNote, overColor, Theme.BG_BASE, w - 19 - barW, true);
 
         String hostAdv = report.getHostLevelAdvices().isEmpty()
-                ? "r:刷新评估  Enter:锁定选中VM进行深查  e:导出整机调优HTML报告"
+                ? "r:刷新评估  Enter:锁定/取消锁定VM  e:导出整机调优HTML报告"
                 : "整机提示: " + report.getHostLevelAdvices().get(0).getReason();
         canvas.drawText(x + 2, y + 4, hostAdv,
                 report.getHostLevelAdvices().isEmpty() ? Theme.FG_MUTED : Theme.FG_WARN,
@@ -85,8 +85,10 @@ public final class HostTuningView {
                 VmTuningEvaluation ev = list.get(idx);
                 JavaProcessInfo p = ev.getProcess();
                 boolean sel = (idx == cursor);
-                int appW = Math.max(8, innerW - 34);
-                String line = DisplayWidthUtils.padRightToWidth(String.valueOf(p.getPid()), 7) + " "
+                boolean locked = state.isTargetLocked(p.getPid());
+                int appW = Math.max(8, innerW - 35);
+                String pidCol = (locked ? "★" : " ") + p.getPid();
+                String line = DisplayWidthUtils.padRightToWidth(pidCol, 8) + " "
                         + DisplayWidthUtils.padRightToWidth(p.getAppName(), appW) + " "
                         + DisplayWidthUtils.padRightToWidth(ev.getHealthLabel(), 11) + " "
                         + DisplayWidthUtils.padRightToWidth("-> " + VmTuningAnalyzer.formatJvmFlagSize(ev.getRecommendedXmxKb())
@@ -103,7 +105,9 @@ public final class HostTuningView {
             VmTuningEvaluation selEv = list.get(Math.min(state.getTuningCursor(), list.size() - 1));
             List<String> lines = new ArrayList<String>();
             JavaProcessInfo p = selEv.getProcess();
-            lines.add("应用: " + p.getAppName() + " (PID " + p.getPid() + ") | 结论: " + selEv.getHealthLabel());
+            lines.add("应用: " + p.getAppName() + " (PID " + p.getPid() + ")"
+                    + (state.isTargetLocked(p.getPid()) ? " [★已锁定]" : "")
+                    + " | 结论: " + selEv.getHealthLabel());
             lines.add("当前堆: " + p.getHeapSummary() + " | GC: " + selEv.getGcCollector()
                     + " | Meta上限: " + (selEv.getMaxMetaspaceKb() > 0 ? FormatUtils.formatKb(selEv.getMaxMetaspaceKb()) : "未设"));
             lines.add("实际RSS: " + FormatUtils.formatKb(p.getRssKb())

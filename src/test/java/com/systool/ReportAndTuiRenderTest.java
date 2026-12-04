@@ -170,4 +170,68 @@ public class ReportAndTuiRenderTest {
             Assert.assertFalse("不应出现 运… 截断: " + hdr, hdr.contains("运…"));
         }
     }
+
+    @Test
+    public void testTargetLockToggleStaysOnCurrentTabAndRendersStatus() {
+        AppState state = new AppState(AppConfig.defaults());
+        JavaProcessInfo proc = new JavaProcessInfo(
+                1001, 1, "app", "demo-app", "com.demo.Main",
+                "/usr/bin/java", "/opt/demo", "java -jar demo.jar",
+                "-Xms1g", "-Xmx1g", "G1GC", "", 8080,
+                Collections.<String>emptyList(), 22.0, 10.0, 102400L, 25, "01:00", "");
+        ProcessDeepResource deep = new ProcessDeepResource(
+                1001, 1000L, "/opt/demo", null, null, "", Collections.<String>emptyList(), "");
+        state.setProcessList(Collections.singletonList(proc));
+        state.setSelectedDeepResource(deep);
+        state.setActiveTab(0);
+
+        Assert.assertTrue(TuiApp.toggleTargetLock(state, proc));
+        Assert.assertTrue(state.isTargetLocked(1001));
+        Assert.assertEquals(0, state.getActiveTab());
+        Assert.assertNotNull(state.getSelectedDeepResource());
+        Assert.assertTrue(state.getActiveToast().contains("已锁定目标"));
+
+        int w = 140;
+        int h = 40;
+        TextImage lockedImg = new BasicTextImage(new TerminalSize(w, h));
+        TuiApp.renderToCanvas(new RenderCanvas(lockedImg.newTextGraphics(), w, h), state);
+        String lockedHeader = readRowText(lockedImg, 0, w);
+        String lockedScreen = readAllText(lockedImg, w, h);
+        Assert.assertTrue("顶栏应显示锁定标识: " + lockedHeader, lockedHeader.contains("★ 已锁定 PID:1001"));
+        Assert.assertTrue("详情标题应显示已锁定标识", lockedScreen.contains("[★已锁定]"));
+        Assert.assertTrue("底部应提示可按回车取消锁定", lockedScreen.contains("Enter:取消锁定"));
+
+        Assert.assertFalse(TuiApp.toggleTargetLock(state, proc));
+        Assert.assertNull(state.getSelectedProcess());
+        Assert.assertEquals(0, state.getActiveTab());
+        Assert.assertTrue(state.getActiveToast().contains("已取消锁定"));
+
+        TextImage unlockedImg = new BasicTextImage(new TerminalSize(w, h));
+        TuiApp.renderToCanvas(new RenderCanvas(unlockedImg.newTextGraphics(), w, h), state);
+        String unlockedHeader = readRowText(unlockedImg, 0, w);
+        String unlockedScreen = readAllText(unlockedImg, w, h);
+        Assert.assertTrue("顶栏应显示未锁定标识: " + unlockedHeader, unlockedHeader.contains("[未锁定目标]"));
+        Assert.assertTrue("底部应提示可按回车锁定目标", unlockedScreen.contains("Enter:锁定目标"));
+    }
+
+    private static String readRowText(TextImage img, int row, int width) {
+        StringBuilder sb = new StringBuilder();
+        for (int col = 0; col < width; col++) {
+            com.googlecode.lanterna.TextCharacter tc = img.getCharacterAt(col, row);
+            String chStr = tc.getCharacterString();
+            sb.append(chStr);
+            if (DisplayWidthUtils.displayWidth(chStr) == 2) {
+                col++;
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String readAllText(TextImage img, int width, int height) {
+        StringBuilder sb = new StringBuilder();
+        for (int row = 0; row < height; row++) {
+            sb.append(readRowText(img, row, width)).append('\n');
+        }
+        return sb.toString();
+    }
 }
