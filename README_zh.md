@@ -13,6 +13,7 @@
 
   <p>
     <a href="./README.md">English</a> ·
+    <a href="#运行截图">运行截图</a> ·
     <a href="#核心特性">核心特性</a> ·
     <a href="#快速开始">快速开始</a> ·
     <a href="#ai-流式诊断与只读工具-harness">AI 诊断与工具</a> ·
@@ -32,6 +33,26 @@
 ---
 
 **SysTool** 是一款面向 Linux 与 macOS 的纯终端（TUI）Java 8 本地 JVM 诊断与问题排查工具，打包后仅单文件约 `984 KB`，同时支持无头 CLI 一键巡检、单文件离线 HTML 报告导出，以及兼容 OpenAI Chat Completions 协议的流式 AI 辅助诊断与只读安全工具 Harness。
+
+## 运行截图
+
+### 应用发现与深度资源体检（`[1]`）
+
+实时展示本机 Java 进程列表与深度资源面板，涵盖 CPU / 内存占用、堆与 GC 参数风险提醒、监听端口及脱敏启动命令。
+
+![应用发现与深度资源体检](./docs/screenshots/process-discovery.jpg)
+
+### AI 流式辅助诊断（按 `I`）
+
+自动汇聚进程、线程、锁竞争、GC、网络与容量调优数据，流式输出 `P0`/`P1`/`P2` 分级优化建议与后续排查指引，并支持携带上下文继续追问。
+
+![AI 流式辅助诊断](./docs/screenshots/ai-diagnosis.jpg)
+
+### AI 多轮对话与只读工具 Harness（按 `C`）
+
+支持在终端内直接发起多轮咨询，按需自主调用只读白名单工具（如 `list_java_processes`）核实真实进程与宿主机状态。
+
+![AI 多轮对话与只读工具 Harness](./docs/screenshots/ai-chat.jpg)
 
 ## 核心特性
 

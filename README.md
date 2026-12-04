@@ -13,6 +13,7 @@
 
   <p>
     <a href="./README_zh.md">简体中文</a> ·
+    <a href="#screenshots">Screenshots</a> ·
     <a href="#features">Features</a> ·
     <a href="#quick-start">Quick Start</a> ·
     <a href="#ai-diagnostics--read-only-harness">AI Harness</a> ·
@@ -32,6 +33,26 @@
 ---
 
 **SysTool** is a cross-platform Java 8 terminal UI (TUI) and CLI diagnostic toolkit for local JVM troubleshooting on Linux and macOS. Packaged into a single executable JAR under `1 MB`, it requires zero agent injection and includes OpenAI Chat Completions streaming AI diagnostics plus a strict read-only tool harness.
+
+## Screenshots
+
+### Process Discovery & Resource Health (`[1]`)
+
+Lists local JVMs with real-time `CPU%`, average CPU, `RSS`, threads, GC/heap configuration warnings, listening ports, and masked startup commands.
+
+![Process Discovery & Resource Health](./docs/screenshots/process-discovery.jpg)
+
+### Streaming AI Diagnostics (`I`)
+
+Collects non-heap runtime snapshots across process, threads, locks, GC, network, and VM tuning to produce prioritized (`P0`/`P1`/`P2`) recommendations and follow-up guidance.
+
+![Streaming AI Diagnostics](./docs/screenshots/ai-diagnosis.jpg)
+
+### Multi-Turn AI Chat & Read-Only Tool Harness (`C`)
+
+Terminal-native multi-turn chat that invokes allowlisted read-only tools (such as `list_java_processes`) on demand to verify live host and JVM state.
+
+![Multi-Turn AI Chat & Read-Only Tool Harness](./docs/screenshots/ai-chat.jpg)
 
 ## Features
 
