@@ -3,6 +3,7 @@ package com.systool.ai;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * AI 诊断与自由多轮对话会话状态（线程安全，支持历史多轮归档、工具调用追踪与上下文裁剪）。
@@ -47,18 +48,23 @@ public class AiDiagnosisSession {
      * 不可变只读快照，供 TUI 渲染单帧时一次性获取一致状态。
      */
     public static final class Snapshot {
+        private final int sequenceNo;
         private final Mode mode;
         private final int targetPid;
         private final String targetAppName;
         private final String model;
         private final String endpointUrl;
+        private final long createdAtMs;
         private final long startedAtMs;
         private final long finishedAtMs;
+        private final long lastActiveAtMs;
         private final Status status;
         private final String statusMessage;
         private final List<String> collectedDimensions;
         private final int promptChars;
         private final int turnCount;
+        private final String title;
+        private final String lastPreview;
         private final List<AiChatMessage> history;
         private final String fullText;
         private final String errorMessage;
@@ -79,23 +85,60 @@ public class AiDiagnosisSession {
                 List<AiChatMessage> history,
                 String fullText,
                 String errorMessage) {
+            this(0, mode, targetPid, targetAppName, model, endpointUrl,
+                    startedAtMs, startedAtMs, finishedAtMs,
+                    finishedAtMs > 0L ? finishedAtMs : startedAtMs,
+                    status, statusMessage, collectedDimensions, promptChars, turnCount,
+                    "", "", history, fullText, errorMessage);
+        }
+
+        public Snapshot(
+                int sequenceNo,
+                Mode mode,
+                int targetPid,
+                String targetAppName,
+                String model,
+                String endpointUrl,
+                long createdAtMs,
+                long startedAtMs,
+                long finishedAtMs,
+                long lastActiveAtMs,
+                Status status,
+                String statusMessage,
+                List<String> collectedDimensions,
+                int promptChars,
+                int turnCount,
+                String title,
+                String lastPreview,
+                List<AiChatMessage> history,
+                String fullText,
+                String errorMessage) {
+            this.sequenceNo = sequenceNo;
             this.mode = mode == null ? Mode.DIAGNOSIS : mode;
             this.targetPid = targetPid;
             this.targetAppName = targetAppName;
             this.model = model;
             this.endpointUrl = endpointUrl;
+            this.createdAtMs = createdAtMs;
             this.startedAtMs = startedAtMs;
             this.finishedAtMs = finishedAtMs;
+            this.lastActiveAtMs = lastActiveAtMs;
             this.status = status;
             this.statusMessage = statusMessage;
             this.collectedDimensions = collectedDimensions;
             this.promptChars = promptChars;
             this.turnCount = turnCount;
+            this.title = title == null ? "" : title;
+            this.lastPreview = lastPreview == null ? "" : lastPreview;
             this.history = history == null
                     ? Collections.<AiChatMessage>emptyList()
                     : Collections.unmodifiableList(new ArrayList<AiChatMessage>(history));
             this.fullText = fullText;
             this.errorMessage = errorMessage;
+        }
+
+        public int getSequenceNo() {
+            return sequenceNo;
         }
 
         public Mode getMode() {
@@ -118,12 +161,20 @@ public class AiDiagnosisSession {
             return endpointUrl;
         }
 
+        public long getCreatedAtMs() {
+            return createdAtMs;
+        }
+
         public long getStartedAtMs() {
             return startedAtMs;
         }
 
         public long getFinishedAtMs() {
             return finishedAtMs;
+        }
+
+        public long getLastActiveAtMs() {
+            return lastActiveAtMs;
         }
 
         public Status getStatus() {
@@ -144,6 +195,18 @@ public class AiDiagnosisSession {
 
         public int getTurnCount() {
             return turnCount;
+        }
+
+        public String getTitle() {
+            return title;
+        }
+
+        public String getDisplayTitle() {
+            return title.isEmpty() ? "新会话" : title;
+        }
+
+        public String getLastPreview() {
+            return lastPreview;
         }
 
         public List<AiChatMessage> getHistory() {
@@ -170,21 +233,32 @@ public class AiDiagnosisSession {
         public boolean isActive() {
             return status == Status.COLLECTING || status == Status.STREAMING;
         }
+
+        public boolean isEmptyConversation() {
+            return turnCount == 0 && fullText.isEmpty() && !isActive();
+        }
     }
 
+    private static final AtomicInteger NEXT_SEQUENCE = new AtomicInteger(1);
+
+    private final int sequenceNo;
     private final Mode mode;
     private final int targetPid;
     private final String targetAppName;
     private final String model;
     private final String endpointUrl;
+    private final long createdAtMs;
     private String systemPrompt;
 
     private long startedAtMs;
     private long finishedAtMs = 0L;
+    private long lastActiveAtMs;
     private Status status;
     private String statusMessage;
     private List<String> collectedDimensions = Collections.emptyList();
     private int promptChars = 0;
+    private String title = "";
+    private String draftInput = "";
     private String errorMessage = "";
 
     private final List<AiChatMessage> history = new ArrayList<AiChatMessage>();
@@ -198,13 +272,17 @@ public class AiDiagnosisSession {
             String endpointUrl,
             Status initialStatus,
             String initialMessage) {
+        this.sequenceNo = NEXT_SEQUENCE.getAndIncrement();
         this.mode = Mode.DIAGNOSIS;
         this.targetPid = targetPid;
         this.targetAppName = targetAppName == null ? "" : targetAppName;
         this.model = model == null ? "" : model;
         this.endpointUrl = endpointUrl == null ? "" : endpointUrl;
         this.systemPrompt = AiDiagnosticContextBuilder.buildSystemPrompt();
-        this.startedAtMs = System.currentTimeMillis();
+        long now = System.currentTimeMillis();
+        this.createdAtMs = now;
+        this.startedAtMs = now;
+        this.lastActiveAtMs = now;
         this.status = initialStatus == null ? Status.COLLECTING : initialStatus;
         this.statusMessage = initialMessage == null ? "" : initialMessage;
     }
@@ -214,6 +292,7 @@ public class AiDiagnosisSession {
             String model,
             String endpointUrl,
             String systemPrompt) {
+        this.sequenceNo = NEXT_SEQUENCE.getAndIncrement();
         this.mode = mode == null ? Mode.FREE_CHAT : mode;
         this.targetPid = -1;
         this.targetAppName = this.mode == Mode.FREE_CHAT ? "通用多轮咨询" : "";
@@ -222,9 +301,32 @@ public class AiDiagnosisSession {
         this.systemPrompt = (systemPrompt == null || systemPrompt.trim().isEmpty())
                 ? AiDiagnosticContextBuilder.buildFreeChatSystemPrompt()
                 : systemPrompt;
-        this.startedAtMs = System.currentTimeMillis();
+        long now = System.currentTimeMillis();
+        this.createdAtMs = now;
+        this.startedAtMs = now;
+        this.lastActiveAtMs = now;
         this.status = Status.IDLE;
         this.statusMessage = "输入问题后按 Enter 发送";
+    }
+
+    public int getSequenceNo() {
+        return sequenceNo;
+    }
+
+    public synchronized String getDraftInput() {
+        return draftInput;
+    }
+
+    public synchronized void setDraftInput(String draftInput) {
+        this.draftInput = draftInput == null ? "" : draftInput;
+    }
+
+    public synchronized boolean isEmptyConversation() {
+        return history.isEmpty()
+                && currentReasoningBuffer.length() == 0
+                && currentContentBuffer.length() == 0
+                && status != Status.COLLECTING
+                && status != Status.STREAMING;
     }
 
     public synchronized void setSystemPrompt(String systemPrompt) {
@@ -276,12 +378,18 @@ public class AiDiagnosisSession {
             return;
         }
         archiveCurrentAssistantIfPresent();
-        this.startedAtMs = System.currentTimeMillis();
+        long now = System.currentTimeMillis();
+        this.startedAtMs = now;
+        this.lastActiveAtMs = now;
         this.finishedAtMs = 0L;
         this.errorMessage = "";
         this.status = Status.STREAMING;
         this.statusMessage = statusMsg == null ? "正在接收 AI 流式回复" : statusMsg;
-        this.history.add(new AiChatMessage(AiChatMessage.Role.USER, userText.trim()));
+        String trimmed = userText.trim();
+        if (this.title.isEmpty()) {
+            this.title = deriveSessionTitle(trimmed);
+        }
+        this.history.add(new AiChatMessage(AiChatMessage.Role.USER, trimmed));
         this.promptChars = computeTotalRequestCharsLocked();
     }
 
@@ -307,7 +415,9 @@ public class AiDiagnosisSession {
         while (history.size() > lastUserIdx + 1) {
             history.remove(history.size() - 1);
         }
-        this.startedAtMs = System.currentTimeMillis();
+        long now = System.currentTimeMillis();
+        this.startedAtMs = now;
+        this.lastActiveAtMs = now;
         this.finishedAtMs = 0L;
         this.errorMessage = "";
         this.status = Status.STREAMING;
@@ -383,6 +493,7 @@ public class AiDiagnosisSession {
         archiveCurrentAssistantIfPresent();
         this.status = Status.COMPLETED;
         this.finishedAtMs = System.currentTimeMillis();
+        this.lastActiveAtMs = this.finishedAtMs;
         this.statusMessage = mode == Mode.FREE_CHAT ? "回复完成" : "AI 诊断已完成";
     }
 
@@ -393,6 +504,7 @@ public class AiDiagnosisSession {
         archiveCurrentAssistantIfPresent();
         this.status = Status.FAILED;
         this.finishedAtMs = System.currentTimeMillis();
+        this.lastActiveAtMs = this.finishedAtMs;
         this.errorMessage = err == null ? "未知错误" : err;
         this.statusMessage = mode == Mode.FREE_CHAT ? "请求失败" : "AI 诊断失败";
     }
@@ -404,6 +516,7 @@ public class AiDiagnosisSession {
         archiveCurrentAssistantIfPresent();
         this.status = Status.CANCELLED;
         this.finishedAtMs = System.currentTimeMillis();
+        this.lastActiveAtMs = this.finishedAtMs;
         this.statusMessage = "已停止生成";
     }
 
@@ -412,8 +525,11 @@ public class AiDiagnosisSession {
         currentReasoningBuffer.setLength(0);
         currentContentBuffer.setLength(0);
         this.errorMessage = "";
+        this.title = "";
+        this.draftInput = "";
         this.finishedAtMs = 0L;
         this.startedAtMs = System.currentTimeMillis();
+        this.lastActiveAtMs = this.startedAtMs;
         this.promptChars = 0;
         this.status = Status.IDLE;
         this.statusMessage = "已清空历史，开启新会话";
@@ -474,21 +590,69 @@ public class AiDiagnosisSession {
 
     public synchronized Snapshot snapshot() {
         return new Snapshot(
+                sequenceNo,
                 mode,
                 targetPid,
                 targetAppName,
                 model,
                 endpointUrl,
+                createdAtMs,
                 startedAtMs,
                 finishedAtMs,
+                lastActiveAtMs,
                 status,
                 statusMessage,
                 collectedDimensions,
                 promptChars,
                 countUserTurnsLocked(),
+                title,
+                buildLastPreviewLocked(),
                 history,
                 renderDisplayTextLocked(),
                 errorMessage);
+    }
+
+    private static String deriveSessionTitle(String userText) {
+        return compactSingleLine(userText, 36);
+    }
+
+    private static String compactSingleLine(String text, int maxChars) {
+        if (text == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        boolean prevSpace = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\r' || c == '\n' || c == '\t' || Character.isWhitespace(c)) {
+                if (sb.length() > 0 && !prevSpace) {
+                    sb.append(' ');
+                    prevSpace = true;
+                }
+            } else {
+                sb.append(c);
+                prevSpace = false;
+            }
+        }
+        String normalized = sb.toString().trim();
+        if (maxChars > 3 && normalized.length() > maxChars) {
+            return normalized.substring(0, maxChars - 3) + "...";
+        }
+        return normalized;
+    }
+
+    private String buildLastPreviewLocked() {
+        if (currentContentBuffer.length() > 0) {
+            return compactSingleLine(currentContentBuffer.toString(), 80);
+        }
+        for (int i = history.size() - 1; i >= 0; i--) {
+            AiChatMessage msg = history.get(i);
+            if ((msg.getRole() == AiChatMessage.Role.ASSISTANT || msg.getRole() == AiChatMessage.Role.USER)
+                    && !msg.getDisplayContent().trim().isEmpty()) {
+                return compactSingleLine(msg.getDisplayContent(), 80);
+            }
+        }
+        return "";
     }
 
     private void archiveCurrentAssistantIfPresent() {

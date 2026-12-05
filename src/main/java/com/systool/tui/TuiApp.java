@@ -436,7 +436,15 @@ public class TuiApp {
         AppState.ModalType modal = state.getActiveModal();
         KeyType kt = key.getKeyType();
         if (kt == KeyType.Escape) {
+            if (modal == AppState.ModalType.AI_CHAT && state.isAiChatHistoryView()) {
+                state.setAiChatHistoryView(false);
+                return;
+            }
             if (modal == AppState.ModalType.AI_DIAGNOSIS || modal == AppState.ModalType.AI_CHAT) {
+                if (modal == AppState.ModalType.AI_CHAT) {
+                    saveCurrentChatDraft();
+                    state.setAiChatHistoryView(false);
+                }
                 cancelActiveAiDiagnosis();
                 state.setAiInputFocused(false);
             }
@@ -1221,22 +1229,39 @@ public class TuiApp {
     }
 
     private void openAiFreeChat() {
-        AiConfig aiConfig = config.getAiConfig();
         AiDiagnosisSession chatSession = state.getAiChatSession();
         if (chatSession == null) {
-            chatSession = new AiDiagnosisSession(
-                    AiDiagnosisSession.Mode.FREE_CHAT,
-                    aiConfig.getModel(),
-                    aiConfig.getEndpointUrl(),
-                    AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.isAiToolsEnabled()));
-            state.setAiChatSession(chatSession);
+            chatSession = createBlankFreeChatSession();
+            state.addAndActivateAiChatSession(chatSession);
         }
+        state.setAiChatHistoryView(false);
+        state.setAiInputBuffer(chatSession.getDraftInput());
         state.setActiveModal(AppState.ModalType.AI_CHAT);
         state.setAiInputFocused(true);
         state.setAiModalAutoFollow(true);
     }
 
+    private AiDiagnosisSession createBlankFreeChatSession() {
+        AiConfig aiConfig = config.getAiConfig();
+        return new AiDiagnosisSession(
+                AiDiagnosisSession.Mode.FREE_CHAT,
+                aiConfig.getModel(),
+                aiConfig.getEndpointUrl(),
+                AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.isAiToolsEnabled()));
+    }
+
+    private void saveCurrentChatDraft() {
+        AiDiagnosisSession cur = state.getAiChatSession();
+        if (cur != null) {
+            cur.setDraftInput(state.getAiInputBuffer());
+        }
+    }
+
     private void handleAiModalKey(AppState.ModalType modal, KeyStroke key) {
+        if (modal == AppState.ModalType.AI_CHAT && state.isAiChatHistoryView()) {
+            handleAiChatHistoryKey(key);
+            return;
+        }
         KeyType kt = key.getKeyType();
         if (kt == KeyType.Tab) {
             state.setAiInputFocused(!state.isAiInputFocused());
@@ -1286,6 +1311,10 @@ public class TuiApp {
                         state.showToast("已停止当前 AI 流式生成", 2000L);
                     } else if (lowerCtrl == 't') {
                         toggleAiToolsEnabled();
+                    } else if (lowerCtrl == 'n' && modal == AppState.ModalType.AI_CHAT) {
+                        startNewAiChatSession();
+                    } else if (lowerCtrl == 'l' && modal == AppState.ModalType.AI_CHAT) {
+                        openAiChatHistoryView();
                     }
                     return;
                 }
@@ -1307,6 +1336,10 @@ public class TuiApp {
         char ch = key.getCharacter();
         char lower = Character.toLowerCase(ch);
         if (lower == 'q') {
+            if (modal == AppState.ModalType.AI_CHAT) {
+                saveCurrentChatDraft();
+                state.setAiChatHistoryView(false);
+            }
             cancelActiveAiDiagnosis();
             state.setAiInputFocused(false);
             state.setActiveModal(AppState.ModalType.NONE);
@@ -1333,19 +1366,187 @@ public class TuiApp {
                     startAiDiagnosis(proc);
                 }
             }
-        } else if (lower == 'x' && modal == AppState.ModalType.AI_CHAT) {
-            cancelActiveAiDiagnosis();
-            AiDiagnosisSession chatSession = state.getAiChatSession();
-            if (chatSession != null) {
-                chatSession.clearConversation();
+        } else if ((lower == 'n' || lower == 'x') && modal == AppState.ModalType.AI_CHAT) {
+            startNewAiChatSession();
+        } else if (lower == 'h' && modal == AppState.ModalType.AI_CHAT) {
+            openAiChatHistoryView();
+        } else if (ch == '[' && modal == AppState.ModalType.AI_CHAT) {
+            stepAiChatSession(-1);
+        } else if (ch == ']' && modal == AppState.ModalType.AI_CHAT) {
+            stepAiChatSession(1);
+        } else if (lower == 'w') {
+            exportAiDiagnosisMarkdown(modal);
+        }
+    }
+
+    private void handleAiChatHistoryKey(KeyStroke key) {
+        KeyType kt = key.getKeyType();
+        int count = state.getAiChatSessionCount();
+        if (kt == KeyType.ArrowUp) {
+            moveAiChatHistoryCursor(-1, count);
+            return;
+        }
+        if (kt == KeyType.ArrowDown) {
+            moveAiChatHistoryCursor(1, count);
+            return;
+        }
+        if (kt == KeyType.PageUp) {
+            moveAiChatHistoryCursor(-8, count);
+            return;
+        }
+        if (kt == KeyType.PageDown) {
+            moveAiChatHistoryCursor(8, count);
+            return;
+        }
+        if (kt == KeyType.Enter) {
+            if (count > 0) {
+                switchToAiChatSession(state.getAiChatHistoryCursor());
+            } else {
+                state.setAiChatHistoryView(false);
             }
+            return;
+        }
+        if (kt == KeyType.Tab) {
+            state.setAiChatHistoryView(false);
+            state.setAiInputFocused(true);
+            return;
+        }
+        if (kt == KeyType.Delete || kt == KeyType.Backspace) {
+            deleteAiChatSessionAtCursor();
+            return;
+        }
+        if (kt != KeyType.Character || key.getCharacter() == null) {
+            return;
+        }
+        char ch = key.getCharacter();
+        char lower = Character.toLowerCase(ch);
+        if (key.isCtrlDown()) {
+            if (lower == 'n') {
+                startNewAiChatSession();
+            } else if (lower == 'l') {
+                state.setAiChatHistoryView(false);
+            }
+            return;
+        }
+        if (lower == 'k') {
+            moveAiChatHistoryCursor(-1, count);
+        } else if (lower == 'j') {
+            moveAiChatHistoryCursor(1, count);
+        } else if (lower == 'n') {
+            startNewAiChatSession();
+        } else if (lower == 'd') {
+            deleteAiChatSessionAtCursor();
+        } else if (lower == 'h' || lower == 'q') {
+            state.setAiChatHistoryView(false);
+        }
+    }
+
+    private void moveAiChatHistoryCursor(int delta, int count) {
+        if (count <= 0) {
+            state.setAiChatHistoryCursor(0);
+            return;
+        }
+        int cur = Math.max(0, Math.min(state.getAiChatHistoryCursor(), count - 1));
+        int next = Math.max(0, Math.min(count - 1, cur + delta));
+        state.setAiChatHistoryCursor(next);
+    }
+
+    private void startNewAiChatSession() {
+        AiDiagnosisSession current = state.getAiChatSession();
+        if (current != null && current.isEmptyConversation()) {
+            state.setAiChatHistoryView(false);
+            state.setAiInputFocused(true);
+            state.showToast("当前已是全新空白会话，可直接输入问题", 2000L);
+            return;
+        }
+        saveCurrentChatDraft();
+        cancelActiveAiDiagnosis();
+        AiDiagnosisSession next = createBlankFreeChatSession();
+        state.addAndActivateAiChatSession(next);
+        state.setAiInputBuffer("");
+        state.setAiModalScroll(0);
+        state.setAiModalLastMaxScroll(0);
+        state.setAiModalAutoFollow(true);
+        state.setAiInputFocused(true);
+        state.showToast("已开启新会话 #" + next.getSequenceNo() + "（原会话已保留，按 h / Ctrl+L 可切回）", 2500L);
+    }
+
+    private void openAiChatHistoryView() {
+        if (state.getAiChatSessionCount() == 0) {
+            state.addAndActivateAiChatSession(createBlankFreeChatSession());
+        }
+        int activeIdx = Math.max(0, state.getActiveAiChatSessionIndex());
+        state.setAiChatHistoryCursor(activeIdx);
+        state.setAiChatHistoryView(true);
+    }
+
+    private void switchToAiChatSession(int targetIndex) {
+        int count = state.getAiChatSessionCount();
+        if (count <= 0) {
+            state.setAiChatHistoryView(false);
+            return;
+        }
+        int clamped = Math.max(0, Math.min(targetIndex, count - 1));
+        int activeIdx = state.getActiveAiChatSessionIndex();
+        if (clamped == activeIdx) {
+            state.setAiChatHistoryView(false);
+            state.setAiInputFocused(true);
+            return;
+        }
+        saveCurrentChatDraft();
+        cancelActiveAiDiagnosis();
+        AiDiagnosisSession target = state.switchAiChatSession(clamped);
+        if (target == null) {
+            return;
+        }
+        target.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.isAiToolsEnabled()));
+        state.setAiInputBuffer(target.getDraftInput());
+        state.setAiModalScroll(0);
+        state.setAiModalLastMaxScroll(0);
+        state.setAiModalAutoFollow(true);
+        state.setAiInputFocused(true);
+        AiDiagnosisSession.Snapshot snap = target.snapshot();
+        state.showToast("已切回会话 #" + snap.getSequenceNo() + ": " + snap.getDisplayTitle(), 2200L);
+    }
+
+    private void stepAiChatSession(int delta) {
+        int count = state.getAiChatSessionCount();
+        if (count <= 1) {
+            state.showToast("当前仅有 1 个会话，按 n 可开启新会话", 2000L);
+            return;
+        }
+        int activeIdx = Math.max(0, state.getActiveAiChatSessionIndex());
+        int nextIdx = ((activeIdx + delta) % count + count) % count;
+        switchToAiChatSession(nextIdx);
+    }
+
+    private void deleteAiChatSessionAtCursor() {
+        List<AiDiagnosisSession> sessions = state.getAiChatSessionsCopy();
+        if (sessions.isEmpty()) {
+            return;
+        }
+        int idx = Math.max(0, Math.min(state.getAiChatHistoryCursor(), sessions.size() - 1));
+        AiDiagnosisSession target = sessions.get(idx);
+        boolean wasOnlySession = (sessions.size() == 1);
+        int activeIdx = state.getActiveAiChatSessionIndex();
+        if (idx == activeIdx || target.snapshot().isActive()) {
+            cancelActiveAiDiagnosis();
+        }
+        AiDiagnosisSession fallback = wasOnlySession ? createBlankFreeChatSession() : null;
+        AiDiagnosisSession nextActive = state.removeAiChatSessionAt(idx, fallback);
+        if (idx == activeIdx || wasOnlySession) {
+            state.setAiInputBuffer(nextActive == null ? "" : nextActive.getDraftInput());
             state.setAiModalScroll(0);
             state.setAiModalLastMaxScroll(0);
             state.setAiModalAutoFollow(true);
+        }
+        if (wasOnlySession) {
+            state.setAiChatHistoryView(false);
             state.setAiInputFocused(true);
-            state.showToast("已清空多轮对话历史，可开始新会话", 2000L);
-        } else if (lower == 'w') {
-            exportAiDiagnosisMarkdown(modal);
+            state.showToast("已删除原会话并重置为新会话 #"
+                    + (nextActive == null ? 1 : nextActive.getSequenceNo()), 2200L);
+        } else {
+            state.showToast("已删除会话 #" + target.getSequenceNo(), 2000L);
         }
     }
 
@@ -1498,6 +1699,10 @@ public class TuiApp {
         }
 
         cancelActiveAiDiagnosis();
+        if (modal == AppState.ModalType.AI_CHAT) {
+            session.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.isAiToolsEnabled()));
+            session.setDraftInput("");
+        }
         session.beginUserTurn(userText, "正在等待 AI 流式回复");
         state.setAiModalAutoFollow(true);
         dispatchAsyncSessionStream(session, aiConfig);
@@ -1515,6 +1720,7 @@ public class TuiApp {
             return;
         }
         cancelActiveAiDiagnosis();
+        chatSession.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.isAiToolsEnabled()));
         String retried = chatSession.prepareRetryLastUserTurn("正在重试最后一次提问");
         if (retried.isEmpty()) {
             return;
@@ -1566,9 +1772,12 @@ public class TuiApp {
         if (diagSession != null && diagSession.snapshot().isActive()) {
             diagSession.markCancelled();
         }
-        AiDiagnosisSession chatSession = state.getAiChatSession();
-        if (chatSession != null && chatSession.snapshot().isActive()) {
-            chatSession.markCancelled();
+        List<AiDiagnosisSession> chatSessions = state.getAiChatSessionsCopy();
+        for (int i = 0; i < chatSessions.size(); i++) {
+            AiDiagnosisSession chatSession = chatSessions.get(i);
+            if (chatSession != null && chatSession.snapshot().isActive()) {
+                chatSession.markCancelled();
+            }
         }
     }
 
@@ -1601,7 +1810,10 @@ public class TuiApp {
 
             StringBuilder md = new StringBuilder();
             md.append(isFreeChat ? "# SysTool AI 多轮咨询记录\n\n" : "# SysTool AI 辅助诊断报告\n\n");
-            if (!isFreeChat) {
+            if (isFreeChat) {
+                md.append("- 会话: #").append(snap.getSequenceNo())
+                        .append(' ').append(snap.getDisplayTitle()).append("\n");
+            } else {
                 md.append("- 目标应用: ").append(snap.getTargetAppName())
                         .append(" (PID ").append(snap.getTargetPid()).append(")\n");
                 md.append("- 采集维度(不含堆直方图): ").append(snap.getCollectedDimensions()).append("\n");

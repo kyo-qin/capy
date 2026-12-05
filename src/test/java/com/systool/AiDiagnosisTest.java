@@ -320,6 +320,111 @@ public class AiDiagnosisTest {
         Assert.assertEquals(AiDiagnosisSession.Status.IDLE, chat.snapshot().getStatus());
     }
 
+    @Test
+    public void testMultiChatSessionsCreateSwitchDeleteAndHistoryModalRender() {
+        AppConfig cfg = new AppConfig(
+                AppConfig.RunMode.TUI, null, null, "./reports", true, false,
+                Collections.<String>emptyList(), null, 2000L, 3, 2000L,
+                new AiConfig("http://10.0.0.8:8000/v1/chat/completions", "sk-intranet", "deepseek-chat"));
+        AppState state = new AppState(cfg);
+
+        // 1. 创建第一个多轮对话
+        AiDiagnosisSession s1 = new AiDiagnosisSession(
+                AiDiagnosisSession.Mode.FREE_CHAT,
+                "deepseek-chat",
+                "http://10.0.0.8:8000/v1/chat/completions",
+                AiDiagnosticContextBuilder.buildFreeChatSystemPrompt());
+        s1.beginUserTurn("线上出现大量 CLOSE_WAIT\n应该如何快速排查？", "请求中");
+        s1.appendContentDelta("使用 lsof 与 ss 定位未关闭 Socket 的进程与连接源。");
+        s1.markCompleted();
+        s1.setDraftInput("追问草稿1");
+        state.addAndActivateAiChatSession(s1);
+
+        Assert.assertEquals(1, state.getAiChatSessionCount());
+        Assert.assertEquals(0, state.getActiveAiChatSessionIndex());
+        Assert.assertEquals("线上出现大量 CLOSE_WAIT 应该如何快速排查？", s1.snapshot().getDisplayTitle());
+        Assert.assertTrue(s1.snapshot().getLastPreview().contains("lsof"));
+        Assert.assertFalse(s1.isEmptyConversation());
+
+        // 2. 开启第二个新会话（最新会话位于索引 0），原会话完整保留
+        AiDiagnosisSession s2 = new AiDiagnosisSession(
+                AiDiagnosisSession.Mode.FREE_CHAT,
+                "deepseek-chat",
+                "http://10.0.0.8:8000/v1/chat/completions",
+                AiDiagnosticContextBuilder.buildFreeChatSystemPrompt());
+        s2.beginUserTurn("G1GC Mixed GC 耗时过高如何调优？", "请求中");
+        s2.appendContentDelta("适当调整 IHOP 与 MaxGCPauseMillis，观察晋升率。");
+        s2.markCompleted();
+        state.addAndActivateAiChatSession(s2);
+
+        Assert.assertTrue(s2.getSequenceNo() > s1.getSequenceNo());
+        Assert.assertEquals(2, state.getAiChatSessionCount());
+        Assert.assertSame(s2, state.getAiChatSession());
+        Assert.assertSame(s2, state.getAiChatSessionsCopy().get(0));
+        Assert.assertSame(s1, state.getAiChatSessionsCopy().get(1));
+
+        // 3. 新建一个空白会话后再切回历史 s1，应自动清理多余空白会话并正确修正索引
+        AiDiagnosisSession blank = new AiDiagnosisSession(
+                AiDiagnosisSession.Mode.FREE_CHAT,
+                "deepseek-chat",
+                "http://10.0.0.8:8000/v1/chat/completions",
+                AiDiagnosticContextBuilder.buildFreeChatSystemPrompt());
+        Assert.assertTrue(blank.isEmptyConversation());
+        state.addAndActivateAiChatSession(blank);
+        Assert.assertEquals(3, state.getAiChatSessionCount());
+
+        AiDiagnosisSession switched = state.switchAiChatSession(2); // s1 当时在索引 2
+        Assert.assertSame(s1, switched);
+        Assert.assertEquals(2, state.getAiChatSessionCount());
+        Assert.assertEquals(1, state.getActiveAiChatSessionIndex());
+        Assert.assertEquals("追问草稿1", s1.getDraftInput());
+
+        // 切回后继续多轮追问，验证上下文独立不串台
+        s1.beginUserTurn("如果确认是连接池泄漏呢？", "请求中");
+        s1.appendContentDelta("开启连接池泄漏检测与归还超时日志。");
+        s1.markCompleted();
+        Assert.assertEquals(2, s1.snapshot().getTurnCount());
+        Assert.assertEquals(1, s2.snapshot().getTurnCount());
+
+        // 4. 验证普通弹窗标题、快捷键提示与历史会话列表多尺寸渲染
+        state.setActiveModal(AppState.ModalType.AI_CHAT);
+        state.setAiInputFocused(false);
+        String chatBrowse = renderToString(state, 140, 40);
+        Assert.assertTrue(chatBrowse.contains("会话#" + s1.getSequenceNo() + "/共2"));
+        Assert.assertTrue(chatBrowse.contains("n:新会话"));
+        Assert.assertTrue(chatBrowse.contains("h:历史"));
+
+        state.setAiInputFocused(true);
+        String chatInput = renderToString(state, 140, 40);
+        Assert.assertTrue(chatInput.contains("Ctrl+N:新会话"));
+        Assert.assertTrue(chatInput.contains("Ctrl+L:历史"));
+
+        state.setAiChatHistoryView(true);
+        state.setAiChatHistoryCursor(0);
+        String narrowHistory = renderToString(state, 80, 24);
+        String wideHistory = renderToString(state, 140, 40);
+        Assert.assertTrue(narrowHistory.contains("历史会话 [共 2 个]"));
+        Assert.assertTrue(wideHistory.contains("历史会话 [共 2 个]"));
+        Assert.assertTrue(wideHistory.contains("G1GC Mixed GC 耗时过高如何调优？"));
+        Assert.assertTrue(wideHistory.contains("CLOSE_WAIT"));
+        Assert.assertTrue(wideHistory.contains("Enter:切回会话"));
+
+        // 5. 验证删除会话与最后一条被删时的 fallback 重建
+        state.removeAiChatSessionAt(0, null); // 删除 s2
+        Assert.assertEquals(1, state.getAiChatSessionCount());
+        Assert.assertSame(s1, state.getAiChatSession());
+
+        AiDiagnosisSession fallback = new AiDiagnosisSession(
+                AiDiagnosisSession.Mode.FREE_CHAT,
+                "deepseek-chat",
+                "http://10.0.0.8:8000/v1/chat/completions",
+                AiDiagnosticContextBuilder.buildFreeChatSystemPrompt());
+        AiDiagnosisSession afterLastRemoved = state.removeAiChatSessionAt(0, fallback);
+        Assert.assertSame(fallback, afterLastRemoved);
+        Assert.assertEquals(1, state.getAiChatSessionCount());
+        Assert.assertEquals(0, state.getActiveAiChatSessionIndex());
+    }
+
     private static String renderToString(AppState state, int w, int h) {
         BasicTextImage img = new BasicTextImage(new TerminalSize(w, h));
         RenderCanvas canvas = new RenderCanvas(img.newTextGraphics(), w, h);

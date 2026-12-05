@@ -6,7 +6,7 @@
 
     <groupId>com.systool</groupId>
     <artifactId>systool</artifactId>
-    <version>0.1.0-preview.1</version>
+    <version>0.1.0-preview.2</version>
     <packaging>jar</packaging>
 
     <name>SysTool JVM 诊断 TUI 工具</name>

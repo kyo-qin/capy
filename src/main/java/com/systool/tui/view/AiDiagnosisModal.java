@@ -32,6 +32,10 @@ public final class AiDiagnosisModal {
         int y = (h - boxH) / 2;
 
         boolean isFreeChat = state.getActiveModal() == AppState.ModalType.AI_CHAT;
+        if (isFreeChat && state.isAiChatHistoryView()) {
+            renderChatHistoryModal(canvas, state, x, y, boxW, boxH);
+            return;
+        }
         AiConfig aiConfig = state.getConfig().getAiConfig();
         AiDiagnosisSession session = isFreeChat ? state.getAiChatSession() : state.getAiSession();
         AiDiagnosisSession.Snapshot snap = session == null ? null : session.snapshot();
@@ -48,7 +52,14 @@ public final class AiDiagnosisModal {
         int turns = snap == null ? 0 : snap.getTurnCount();
         String title;
         if (isFreeChat) {
-            title = "AI 多轮对话 [" + aiConfig.getModel() + "] [" + statusTag + "]"
+            int totalSessions = state.getAiChatSessionCount();
+            String sessionTag = "";
+            if (snap != null) {
+                sessionTag = totalSessions > 1
+                        ? " [会话#" + snap.getSequenceNo() + "/共" + totalSessions + "]"
+                        : " [会话#" + snap.getSequenceNo() + "]";
+            }
+            title = "AI 多轮对话" + sessionTag + " [" + aiConfig.getModel() + "] [" + statusTag + "]"
                     + (turns > 0 ? " [第" + turns + "轮]" : "");
         } else {
             String targetDesc;
@@ -73,7 +84,9 @@ public final class AiDiagnosisModal {
         // 顶部摘要区（2 行信息 + 1 行分隔线）
         String headerLine1;
         if (isFreeChat) {
-            headerLine1 = "模式: 黑屏终端自由多轮咨询 | 模型: " + aiConfig.getModel()
+            String sessionTitle = snap == null ? "新会话" : DisplayWidthUtils.truncateToWidth(snap.getDisplayTitle(), 24);
+            headerLine1 = "会话: " + sessionTitle
+                    + " | 模型: " + aiConfig.getModel()
                     + " | 接口: " + aiConfig.getEndpointUrl();
         } else {
             String dimsStr = (snap == null || snap.getCollectedDimensions().isEmpty())
@@ -174,11 +187,147 @@ public final class AiDiagnosisModal {
         }
 
         String footer = inputFocused
-                ? "Enter:发送  Backspace:删字  Ctrl+U:清空  Ctrl+T:工具开关  Tab:浏览  Ctrl+S:停止  Esc:关闭"
+                ? (isFreeChat
+                ? "Enter:发送  Ctrl+N:新会话  Ctrl+L:历史  Ctrl+T:工具  Ctrl+U:清空  Tab:浏览  Ctrl+S:停止  Esc:关闭"
+                : "Enter:发送  Backspace:删字  Ctrl+U:清空  Ctrl+T:工具开关  Tab:浏览  Ctrl+S:停止  Esc:关闭")
                 : (isFreeChat
-                ? "↑/↓/j/k:滚动  Tab/Enter:输入  t:工具开关  f:跟随  s:停止  r:重试  x:新会话  w:保存  Esc/q:关闭"
+                ? "↑/↓:滚动  Tab/Enter:输入  n:新会话  h:历史  [/]:切会话  t:工具  r:重试  s:停止  w:保存  Esc/q:关闭"
                 : "↑/↓/j/k:滚动  Tab/Enter:追问  t:工具开关  f:跟随  s:停止  r:重诊  w:保存  Esc/q:关闭");
         canvas.drawText(innerX, footerY, footer, Theme.FG_MUTED, Theme.BG_MODAL, innerW, false);
+    }
+
+    private static void renderChatHistoryModal(
+            RenderCanvas canvas, AppState state, int x, int y, int boxW, int boxH) {
+        List<AiDiagnosisSession> sessions = state.getAiChatSessionsCopy();
+        int total = sessions.size();
+        List<AiDiagnosisSession.Snapshot> snaps = new ArrayList<AiDiagnosisSession.Snapshot>(total);
+        for (int i = 0; i < total; i++) {
+            snaps.add(sessions.get(i).snapshot());
+        }
+
+        int activeIdx = state.getActiveAiChatSessionIndex();
+        int cursor = total == 0 ? 0 : Math.max(0, Math.min(state.getAiChatHistoryCursor(), total - 1));
+        if (cursor != state.getAiChatHistoryCursor()) {
+            state.setAiChatHistoryCursor(cursor);
+        }
+
+        String title = "AI 多轮对话 - 历史会话 [共 " + total + " 个]";
+        canvas.drawBox(x, y, boxW, boxH, title, true);
+        canvas.fillRect(x + 1, y + 1, boxW - 2, boxH - 2, Theme.BG_MODAL);
+
+        int innerX = x + 2;
+        int innerW = boxW - 4;
+
+        AiDiagnosisSession.Snapshot activeSnap = (activeIdx >= 0 && activeIdx < snaps.size())
+                ? snaps.get(activeIdx) : null;
+        String activeDesc = activeSnap == null
+                ? "无"
+                : "#" + activeSnap.getSequenceNo() + " " + DisplayWidthUtils.truncateToWidth(activeSnap.getDisplayTitle(), 24);
+        canvas.drawText(innerX, y + 1,
+                "当前会话: " + activeDesc + " | 仅本次运行内存保存（按 w 可在对话页导出 Markdown）",
+                Theme.FG_ACCENT, Theme.BG_MODAL, innerW, false);
+        canvas.drawText(innerX, y + 2,
+                "按 Enter 切回选中会话继续多轮追问；按 n 新建会话；按 d 删除选中会话；Esc/h 返回当前对话",
+                Theme.FG_MUTED, Theme.BG_MODAL, innerW, false);
+        canvas.drawText(innerX, y + 3, repeatChar('─', innerW), Theme.FG_BORDER, Theme.BG_MODAL, innerW, false);
+
+        int contentY = y + 4;
+        int contentH = Math.max(1, boxH - 8);
+        boolean showPreview = contentH >= 9 && total > 0;
+        int previewRows = showPreview ? 4 : 0; // 1 行分隔线 + 3 行详情预览
+        int listAreaH = Math.max(2, contentH - previewRows);
+        int listBodyH = Math.max(1, listAreaH - 1);
+
+        int titleColW = Math.max(12, innerW - 35);
+        String headerRow = DisplayWidthUtils.padRightToWidth("标识/编号", 10)
+                + DisplayWidthUtils.padRightToWidth("状态", 8)
+                + DisplayWidthUtils.padRightToWidth("轮次", 6)
+                + DisplayWidthUtils.padRightToWidth("最近活跃", 10)
+                + DisplayWidthUtils.padRightToWidth("会话主题", titleColW);
+        canvas.drawText(innerX, contentY, headerRow, Theme.FG_MUTED, Theme.BG_MODAL, innerW, true);
+
+        if (total == 0) {
+            canvas.drawText(innerX, contentY + 2, "暂无历史对话，按 n 创建新的多轮会话。",
+                    Theme.FG_NORMAL, Theme.BG_MODAL, innerW, false);
+        } else {
+            int offset = 0;
+            if (cursor >= listBodyH) {
+                offset = cursor - listBodyH + 1;
+            }
+            int maxOffset = Math.max(0, total - listBodyH);
+            if (offset > maxOffset) {
+                offset = maxOffset;
+            }
+
+            if (total > listBodyH && innerW > 24) {
+                String scrollIndicator = " [" + (offset + 1) + "-" + Math.min(total, offset + listBodyH)
+                        + "/" + total + "]";
+                int indW = DisplayWidthUtils.displayWidth(scrollIndicator);
+                if (indW < innerW) {
+                    canvas.drawText(x + boxW - 2 - indW, y + 3, scrollIndicator,
+                            Theme.FG_MUTED, Theme.BG_MODAL, indW, false);
+                }
+            }
+
+            for (int r = 0; r < listBodyH && offset + r < total; r++) {
+                int idx = offset + r;
+                AiDiagnosisSession.Snapshot item = snaps.get(idx);
+                boolean isSelected = (idx == cursor);
+                boolean isCurrent = (idx == activeIdx);
+                String marker = (isSelected ? ">" : " ") + (isCurrent ? "*" : " ") + "#" + item.getSequenceNo();
+                String statusStr = item.getStatus().getLabel();
+                String turnStr = item.getTurnCount() + "轮";
+                String timeStr = FormatUtils.formatShortTime(item.getLastActiveAtMs());
+                String rowText = DisplayWidthUtils.padRightToWidth(marker, 10)
+                        + DisplayWidthUtils.padRightToWidth(statusStr, 8)
+                        + DisplayWidthUtils.padRightToWidth(turnStr, 6)
+                        + DisplayWidthUtils.padRightToWidth(timeStr, 10)
+                        + DisplayWidthUtils.padRightToWidth(item.getDisplayTitle(), titleColW);
+
+                if (isSelected) {
+                    canvas.drawPaddedText(innerX, contentY + 1 + r, rowText,
+                            Theme.FG_PRIMARY, Theme.BG_SELECTED, innerW, true);
+                } else {
+                    TextColor fg = isCurrent ? Theme.FG_SUCCESS : Theme.FG_NORMAL;
+                    canvas.drawPaddedText(innerX, contentY + 1 + r, rowText,
+                            fg, Theme.BG_MODAL, innerW, isCurrent);
+                }
+            }
+
+            if (showPreview) {
+                AiDiagnosisSession.Snapshot selectedSnap = snaps.get(cursor);
+                int previewY = contentY + listAreaH;
+                canvas.drawText(innerX, previewY, repeatChar('─', innerW),
+                        Theme.FG_BORDER, Theme.BG_MODAL, innerW, false);
+                String metaLine = "选中: #" + selectedSnap.getSequenceNo()
+                        + (cursor == activeIdx ? " (当前活跃)" : "")
+                        + " | 创建: " + FormatUtils.formatShortTime(selectedSnap.getCreatedAtMs())
+                        + " | 最近活跃: " + FormatUtils.formatShortTime(selectedSnap.getLastActiveAtMs())
+                        + " | 对话: " + selectedSnap.getTurnCount() + " 轮"
+                        + " | 状态: " + selectedSnap.getStatus().getLabel();
+                canvas.drawText(innerX, previewY + 1, metaLine, Theme.FG_ACCENT, Theme.BG_MODAL, innerW, false);
+                canvas.drawText(innerX, previewY + 2, "主题: " + selectedSnap.getDisplayTitle(),
+                        Theme.FG_PRIMARY, Theme.BG_MODAL, innerW, false);
+                String previewText = selectedSnap.getLastPreview().isEmpty()
+                        ? "(暂无对话内容)"
+                        : selectedSnap.getLastPreview();
+                canvas.drawText(innerX, previewY + 3, "摘要: " + previewText,
+                        Theme.FG_MUTED, Theme.BG_MODAL, innerW, false);
+            }
+        }
+
+        int sepY = y + boxH - 4;
+        int inputY = y + boxH - 3;
+        int footerY = y + boxH - 2;
+        canvas.drawText(innerX, sepY, repeatChar('─', innerW), Theme.FG_BORDER, Theme.BG_MODAL, innerW, false);
+        String hintLine = total == 0
+                ? "当前没有历史会话，按 n 新建多轮对话"
+                : "已选会话 #" + snaps.get(cursor).getSequenceNo()
+                + " [" + snaps.get(cursor).getDisplayTitle() + "] — 按 Enter 切回此会话";
+        canvas.drawPaddedText(innerX, inputY, hintLine, Theme.FG_NORMAL, Theme.BG_BASE, innerW, false);
+        canvas.drawText(innerX, footerY,
+                "↑/↓/j/k:选择  Enter:切回会话  n:新会话  d:删除  Esc/h:返回当前对话",
+                Theme.FG_MUTED, Theme.BG_MODAL, innerW, false);
     }
 
     /**
@@ -233,7 +382,7 @@ public final class AiDiagnosisModal {
                 lines.add("  - 粘贴一段 jstack 栈或 GC 日志片段，请 AI 协助定位瓶颈");
                 lines.add("  - 咨询 JVM 参数调优或 Linux / macOS 排查命令（如 ss / lsof / jstack）");
                 lines.add("");
-                lines.add("提示：按 t / Ctrl+T 可随时开关只读工具；按 x 清空历史；按 w 导出 Markdown。");
+                lines.add("提示：按 t / Ctrl+T 开关只读工具；按 n / Ctrl+N 新建会话；按 h / Ctrl+L 切换历史；按 w 导出 Markdown。");
             } else {
                 lines.add("按 r 立即收集当前目标除堆直方图外的全量运行态数据并开始 AI 诊断。");
             }

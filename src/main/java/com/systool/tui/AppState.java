@@ -151,7 +151,10 @@ public class AppState {
 
     // AI 流式辅助诊断与自由多轮对话会话、输入与滚动控制
     private volatile AiDiagnosisSession aiSession = null;
-    private volatile AiDiagnosisSession aiChatSession = null;
+    private final List<AiDiagnosisSession> aiChatSessions = new ArrayList<AiDiagnosisSession>();
+    private volatile int activeAiChatSessionIndex = -1;
+    private volatile boolean aiChatHistoryView = false;
+    private volatile int aiChatHistoryCursor = 0;
     private volatile String aiInputBuffer = "";
     private volatile boolean aiInputFocused = false;
     private volatile int aiModalScroll = 0;
@@ -744,12 +747,126 @@ public class AppState {
         this.aiModalLastMaxScroll = Math.max(0, aiModalLastMaxScroll);
     }
 
-    public AiDiagnosisSession getAiChatSession() {
-        return aiChatSession;
+    public synchronized AiDiagnosisSession getAiChatSession() {
+        if (activeAiChatSessionIndex >= 0 && activeAiChatSessionIndex < aiChatSessions.size()) {
+            return aiChatSessions.get(activeAiChatSessionIndex);
+        }
+        return null;
     }
 
-    public void setAiChatSession(AiDiagnosisSession aiChatSession) {
-        this.aiChatSession = aiChatSession;
+    public synchronized void setAiChatSession(AiDiagnosisSession aiChatSession) {
+        if (aiChatSession == null) {
+            this.aiChatSessions.clear();
+            this.activeAiChatSessionIndex = -1;
+            this.aiChatHistoryView = false;
+            this.aiChatHistoryCursor = 0;
+            return;
+        }
+        int existingIdx = findAiChatSessionIndexLocked(aiChatSession);
+        if (existingIdx >= 0) {
+            this.activeAiChatSessionIndex = existingIdx;
+            this.aiChatHistoryCursor = existingIdx;
+        } else {
+            this.aiChatSessions.add(0, aiChatSession);
+            this.activeAiChatSessionIndex = 0;
+            this.aiChatHistoryCursor = 0;
+        }
+    }
+
+    public synchronized List<AiDiagnosisSession> getAiChatSessionsCopy() {
+        return new ArrayList<AiDiagnosisSession>(aiChatSessions);
+    }
+
+    public synchronized int getAiChatSessionCount() {
+        return aiChatSessions.size();
+    }
+
+    public synchronized int getActiveAiChatSessionIndex() {
+        return activeAiChatSessionIndex;
+    }
+
+    public synchronized void addAndActivateAiChatSession(AiDiagnosisSession session) {
+        if (session == null) {
+            return;
+        }
+        this.aiChatSessions.add(0, session);
+        this.activeAiChatSessionIndex = 0;
+        this.aiChatHistoryCursor = 0;
+        this.aiChatHistoryView = false;
+    }
+
+    public synchronized AiDiagnosisSession switchAiChatSession(int targetIndex) {
+        if (aiChatSessions.isEmpty()) {
+            return null;
+        }
+        int clamped = Math.max(0, Math.min(targetIndex, aiChatSessions.size() - 1));
+        int oldIdx = this.activeAiChatSessionIndex;
+        if (oldIdx >= 0 && oldIdx < aiChatSessions.size()
+                && oldIdx != clamped
+                && aiChatSessions.size() > 1
+                && aiChatSessions.get(oldIdx).isEmptyConversation()) {
+            aiChatSessions.remove(oldIdx);
+            if (oldIdx < clamped) {
+                clamped--;
+            }
+        }
+        this.activeAiChatSessionIndex = clamped;
+        this.aiChatHistoryCursor = clamped;
+        this.aiChatHistoryView = false;
+        return aiChatSessions.get(clamped);
+    }
+
+    public synchronized AiDiagnosisSession removeAiChatSessionAt(
+            int targetIndex, AiDiagnosisSession fallbackNewSession) {
+        if (targetIndex < 0 || targetIndex >= aiChatSessions.size()) {
+            return getAiChatSession();
+        }
+        aiChatSessions.remove(targetIndex);
+        if (aiChatSessions.isEmpty()) {
+            if (fallbackNewSession != null) {
+                aiChatSessions.add(0, fallbackNewSession);
+                this.activeAiChatSessionIndex = 0;
+                this.aiChatHistoryCursor = 0;
+            } else {
+                this.activeAiChatSessionIndex = -1;
+                this.aiChatHistoryCursor = 0;
+            }
+        } else {
+            if (targetIndex < this.activeAiChatSessionIndex) {
+                this.activeAiChatSessionIndex--;
+            }
+            if (this.activeAiChatSessionIndex < 0
+                    || this.activeAiChatSessionIndex >= aiChatSessions.size()) {
+                this.activeAiChatSessionIndex = Math.max(0, Math.min(targetIndex, aiChatSessions.size() - 1));
+            }
+            this.aiChatHistoryCursor = Math.max(0, Math.min(this.aiChatHistoryCursor, aiChatSessions.size() - 1));
+        }
+        return getAiChatSession();
+    }
+
+    private int findAiChatSessionIndexLocked(AiDiagnosisSession target) {
+        for (int i = 0; i < aiChatSessions.size(); i++) {
+            if (aiChatSessions.get(i) == target) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public boolean isAiChatHistoryView() {
+        return aiChatHistoryView;
+    }
+
+    public void setAiChatHistoryView(boolean aiChatHistoryView) {
+        this.aiChatHistoryView = aiChatHistoryView;
+    }
+
+    public int getAiChatHistoryCursor() {
+        return aiChatHistoryCursor;
+    }
+
+    public void setAiChatHistoryCursor(int aiChatHistoryCursor) {
+        this.aiChatHistoryCursor = Math.max(0, aiChatHistoryCursor);
     }
 
     public String getAiInputBuffer() {
