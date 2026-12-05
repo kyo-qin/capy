@@ -1,8 +1,8 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/logo-light.svg" />
-    <img alt="CAPY" src="./docs/logo-light.svg" width="280" />
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/capy-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/capy-logo-light.svg" />
+    <img alt="CAPY" src="./docs/capy-logo-light.svg" width="280" />
   </picture>
 
   <p>
