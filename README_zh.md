@@ -71,15 +71,20 @@
 
 ## AIOps 与 Shell AI Harness
 
-无需引入任何重型 AI 框架依赖，基于标准 `HttpURLConnection` 实现原生流式 SSE 与 OpenAI Function Calling 循环：
+无需引入任何重型 AI 框架依赖，基于标准 `HttpURLConnection` 实现原生流式 SSE（支持推理模型思考流 `reasoning_content`）与最多 6 轮 OpenAI Function Calling ReAct 编排循环：
 
-- **应用 AI 诊断（按 `I`）**：自动收集除堆直方图外的全量运行态信息（进程/系统资源、风险体检、JStack 与线程池、锁竞争、CPU 热点、多帧对比、GC、网络、容量调优），流式输出诊断结论，并支持携带完整诊断上下文多轮追问。
-- **黑屏多会话咨询（按 `C`）**：无需锁定任何 Java 进程即可在黑屏终端内直接调用公网或内网 OpenAI 兼容服务进行多轮咨询；支持随时按 `n` / `Ctrl+N` 开启新会话，按 `h` / `Ctrl+L` 打开内存历史会话列表并切回任意对话继续追问（也可用 `[` / `]` 快速切换），按 `w` 导出为 Markdown。
-- **受控安全工具 Harness**：在多轮对话与追问中允许模型自主调用 4 类只读工具核实真实机器状态（按 **`t`** 或 **`Ctrl+T`** 一键开关）：
+- **应用 AI 诊断（按 `I`）**：自动收集除堆直方图外的全量运行态信息（进程/系统资源、风险体检、JStack 与线程池、锁竞争、CPU 热点、多帧对比、GC、网络、容量调优），流式输出诊断结论，并支持携带完整诊断上下文多轮追问（追问阶段支持按当前权限档位调用本地工具）。
+- **黑屏多会话咨询（按 `C`）**：无需锁定任何 Java 进程即可在黑屏终端内直接调用公网或内网 OpenAI 兼容服务进行多轮咨询；支持随时按 `n` / `Ctrl+N` 开启新会话，按 `h` / `Ctrl+L` 打开内存历史会话列表并切回任意对话继续追问（也可用 `[` / `]` 快速切换、`d` 删除会话），按 `w` 导出为 Markdown。
+- **默认「只读+审批运维」模式**：开箱即启用只读工具自动查证与中高危运维指令人工审批能力，无需额外手动切换开关。
+- **4 类只读自动工具（免确认）**：
   - `list_java_processes`：列出本机全部 Java 进程及资源占用
   - `get_host_resources`：采集宿主机内存、Swap、CPU 核数与负载
   - `inspect_jvm_process`：对指定 PID 执行非堆综合排查
-  - `run_readonly_cmd`：通过 `ProcessBuilder` 参数数组直调单条白名单只读命令（**不经过 `sh -c`**，硬拦截管道/重定向/写操作/危险参数与 `.ssh`/`/etc/shadow`/`.env` 等敏感路径，输出自动脱敏并限制 8 秒超时）
+  - `run_readonly_cmd`：通过 `ProcessBuilder` 参数数组直调单条白名单只读命令（**严禁经过 `sh -c`**，硬拦截管道/重定向/写操作/危险参数与 `.ssh`/`/etc/shadow`/`.env` 等敏感路径，输出自动脱敏并限制 8 秒超时）
+- **受控中高危运维工具 `run_ops_cmd`（分级人工审批 + 审计落盘）**：默认处于开启状态，强制要求模型提供执行原因 `reason`，并通过内嵌底部审批面板逐条人工确认（**永不自动记住免审**，支持随时用 `↑`/`↓` 滚动回看分析上下文）：
+  - **覆盖 5 大类受控指令**：JVM 深度干预（`jmap`/`jcmd`/`jinfo -flag`/`jstack -F`）、进程与服务治理（`kill`/`pkill`/`systemctl`/`service`/`launchctl`/`docker`）、磁盘清理归档（`truncate`/`rm`/`mv`/`cp`/`tar`/`gzip`/`zip`）、网络探测抓包（`curl`/`wget`/`tcpdump -c`）、系统与权限变更（`sysctl -w`/`chmod`/`chown`/`mkdir`/`touch`）；全部仍走 `ProcessBuilder` 直调（超时 30 秒，支持 `Ctrl+S` 强制中断子进程），硬拦截 `/`、`/etc`、`/usr`、`/System`、通配符、`..`、`kill <= 1`、核心进程与敏感凭证路径。
+  - **分级防误触确认**：**中危**指令按 `y` 允许 / `n` 或 `Esc` 拒绝；**高危**指令（如 `kill`、`rm`、`truncate`、服务启停、`sysctl -w`、`jinfo` 改参、`jstack -F` 等）需手动输入大写 `YES` 后回车放行。拒绝后将结果回传 AI 自动改给替代方案。
+  - **本地审计日志**：每次策略拦截、人工审批决策、脱敏命令、原因与退出码/耗时均自动追加写入 `<exportDir>/capy-ops-audit.log`（默认 `./reports/capy-ops-audit.log`）。
 
 ## 环境要求
 
@@ -106,7 +111,7 @@ CAPY_AI_KEY="sk-your-api-key"
 CAPY_AI_MODEL="deepseek-chat"
 ```
 
-内网环境可将 `CAPY_AI_URL` 修改为内网 OpenAI Chat Completions 兼容地址（支持根域名、`/v1` 或完整 `/v1/chat/completions`）；向下兼容旧版 `SYSTOOL_AI_*` 环境变量，也支持命令行参数 `--ai-url` / `--ai-key` / `--ai-model` 覆盖。
+内网环境可将 `CAPY_AI_URL` 修改为内网 OpenAI Chat Completions 兼容地址（支持根域名、`/v1` 或完整 `/v1/chat/completions`）；同时兼容 `OPENAI_BASE_URL` / `OPENAI_API_KEY`、旧版 `SYSTOOL_AI_*` 环境变量及 `-Dcapy.ai.*` 系统属性，也支持命令行参数 `--ai-url` / `--ai-key` / `--ai-model` 覆盖。
 
 ### 3. 启动与停止
 
@@ -137,8 +142,9 @@ java -jar target/capy.jar --tune
 | `I`（大写） | 对选中/锁定应用执行 AI 流式辅助诊断（排除堆直方图） |
 | `C`（大写） | 打开独立的 AI 多轮对话窗口（黑屏内网自由咨询） |
 | `n` / `Ctrl+N` | 在 AI 对话内开启新会话（原会话保留在内存历史中） |
-| `h` / `Ctrl+L` 或 `[`/`]` | 打开历史会话列表切回旧对话，或快速前后切换会话 |
-| `t` / `Ctrl+T` | 在 AI 弹窗内一键开关只读系统/JVM 工具能力 |
+| `h` / `Ctrl+L` 或 `[`/`]` | 打开历史会话列表切回旧对话（列表内 `d` 删除），或快速前后切换会话 |
+| `y` / `n` / `YES+Enter` | 审批面板内确认执行中危（`y`）或高危（输入大写 `YES` 回车）指令，或拒绝（`n`/`Esc`） |
+| `s` / `Ctrl+S` / `r` / `w` / `f` | AI 弹窗内：停止流式或中断命令 / 重试重诊 / 导出 Markdown / 切换跟随底部 |
 | `r` / `e` / `?` / `q` | 刷新当前视图 / 导出 HTML / 查看帮助 / 退出 |
 
 ## 本地调试靶机 (agentApp)

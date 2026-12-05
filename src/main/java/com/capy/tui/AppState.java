@@ -1,6 +1,7 @@
 package com.capy.tui;
 
 import com.capy.ai.AiDiagnosisSession;
+import com.capy.ai.AiToolMode;
 import com.capy.config.AppConfig;
 import com.capy.model.GcAnalysisSummary;
 import com.capy.model.GcSamplePoint;
@@ -156,11 +157,12 @@ public class AppState {
     private volatile boolean aiChatHistoryView = false;
     private volatile int aiChatHistoryCursor = 0;
     private volatile String aiInputBuffer = "";
+    private volatile String aiApprovalInputBuffer = "";
     private volatile boolean aiInputFocused = false;
     private volatile int aiModalScroll = 0;
     private volatile boolean aiModalAutoFollow = true;
     private volatile int aiModalLastMaxScroll = 0;
-    private volatile boolean aiToolsEnabled = true;
+    private volatile AiToolMode aiToolMode = AiToolMode.READ_AND_APPROVE_OPS;
 
     public AppState(AppConfig config) {
         this.config = config == null ? AppConfig.defaults() : config;
@@ -877,6 +879,14 @@ public class AppState {
         this.aiInputBuffer = aiInputBuffer == null ? "" : aiInputBuffer;
     }
 
+    public String getAiApprovalInputBuffer() {
+        return aiApprovalInputBuffer;
+    }
+
+    public void setAiApprovalInputBuffer(String aiApprovalInputBuffer) {
+        this.aiApprovalInputBuffer = aiApprovalInputBuffer == null ? "" : aiApprovalInputBuffer;
+    }
+
     public boolean isAiInputFocused() {
         return aiInputFocused;
     }
@@ -885,11 +895,25 @@ public class AppState {
         this.aiInputFocused = aiInputFocused;
     }
 
+    public AiToolMode getAiToolMode() {
+        return aiToolMode;
+    }
+
+    public void setAiToolMode(AiToolMode aiToolMode) {
+        this.aiToolMode = aiToolMode == null ? AiToolMode.READ_AND_APPROVE_OPS : aiToolMode;
+    }
+
+    public AiToolMode cycleAiToolMode() {
+        AiToolMode next = this.aiToolMode.next();
+        this.aiToolMode = next;
+        return next;
+    }
+
     public boolean isAiToolsEnabled() {
-        return aiToolsEnabled;
+        return aiToolMode.isToolsEnabled();
     }
 
     public void setAiToolsEnabled(boolean aiToolsEnabled) {
-        this.aiToolsEnabled = aiToolsEnabled;
+        this.aiToolMode = aiToolsEnabled ? AiToolMode.READ_AND_APPROVE_OPS : AiToolMode.DISABLED;
     }
 }

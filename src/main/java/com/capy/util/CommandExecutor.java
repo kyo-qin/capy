@@ -15,14 +15,29 @@ import java.util.concurrent.TimeUnit;
 public final class CommandExecutor {
 
     private static final int MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
+    private static final long CANCEL_POLL_STEP_MS = 100L;
+
+    /**
+     * 外部命令执行期间的取消检查回调。
+     */
+    public interface CancelCheck {
+        boolean isCancelled();
+    }
 
     private CommandExecutor() {
     }
 
     public static CommandResult execute(List<String> command, long timeoutMs) {
+        return execute(command, timeoutMs, null);
+    }
+
+    public static CommandResult execute(List<String> command, long timeoutMs, CancelCheck cancelCheck) {
         long start = System.currentTimeMillis();
         if (command == null || command.isEmpty()) {
             return new CommandResult(command, -1, "", "", false, 0L, "空命令");
+        }
+        if (cancelCheck != null && cancelCheck.isCancelled()) {
+            return new CommandResult(command, -1, "", "", false, 0L, "命令执行已被用户中断");
         }
         Process process = null;
         try {
@@ -38,7 +53,44 @@ public final class CommandExecutor {
             tOut.start();
             tErr.start();
 
-            boolean finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+            boolean finished = false;
+            boolean cancelled = false;
+            if (cancelCheck == null) {
+                finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+            } else {
+                long deadline = start + Math.max(0L, timeoutMs);
+                while (true) {
+                    if (cancelCheck.isCancelled()) {
+                        cancelled = true;
+                        break;
+                    }
+                    long remaining = deadline - System.currentTimeMillis();
+                    if (remaining <= 0L) {
+                        break;
+                    }
+                    long step = Math.min(CANCEL_POLL_STEP_MS, remaining);
+                    if (process.waitFor(step, TimeUnit.MILLISECONDS)) {
+                        finished = true;
+                        break;
+                    }
+                }
+            }
+
+            if (cancelled) {
+                process.destroyForcibly();
+                tOut.join(500);
+                tErr.join(500);
+                long elapsed = System.currentTimeMillis() - start;
+                return new CommandResult(
+                        command,
+                        -1,
+                        stdoutGobbler.getContent(),
+                        stderrGobbler.getContent(),
+                        false,
+                        elapsed,
+                        "命令执行已被用户中断");
+            }
+
             if (!finished) {
                 process.destroyForcibly();
                 tOut.join(500);

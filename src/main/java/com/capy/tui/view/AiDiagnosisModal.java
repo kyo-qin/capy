@@ -2,6 +2,8 @@ package com.capy.tui.view;
 
 import com.googlecode.lanterna.TextColor;
 import com.capy.ai.AiDiagnosisSession;
+import com.capy.ai.PendingToolApproval;
+import com.capy.ai.ToolRiskLevel;
 import com.capy.config.AiConfig;
 import com.capy.tui.AppState;
 import com.capy.tui.RenderCanvas;
@@ -105,7 +107,7 @@ public final class AiDiagnosisModal {
         int charCount = snap == null ? 0 : snap.getCharCount();
         String followText = state.isAiModalAutoFollow() ? "跟随底部:开" : "跟随底部:关";
         String focusText = state.isAiInputFocused() ? "焦点:输入框" : "焦点:浏览区";
-        String toolText = state.isAiToolsEnabled() ? "工具:开(只读白名单)" : "工具:关";
+        String toolText = state.getAiToolMode().getBadgeText();
         String headerLine2 = "阶段: " + stageText
                 + " | 耗时: " + elapsedText
                 + " | 输出: " + charCount + " 字"
@@ -124,9 +126,13 @@ public final class AiDiagnosisModal {
         canvas.drawText(innerX, y + 2, headerLine2, stageColor, Theme.BG_MODAL, innerW, false);
         canvas.drawText(innerX, y + 3, repeatChar('─', innerW), Theme.FG_BORDER, Theme.BG_MODAL, innerW, false);
 
-        // 中部正文区域（预留底部 3 行：分隔线 + 输入框 + 快捷键提示）
+        PendingToolApproval pending = snap == null ? null : snap.getPendingApproval();
+        boolean awaitingApproval = pending != null && !pending.isResolved();
+        int bottomReserveRows = awaitingApproval ? 7 : 4;
+
+        // 中部正文区域（根据是否处于审批挂起动态预留底部区域）
         int contentY = y + 4;
-        int contentH = Math.max(1, boxH - 8);
+        int contentH = Math.max(2, boxH - 4 - bottomReserveRows);
         List<String> displayLines = buildContentLines(isFreeChat, aiConfig, snap, innerW);
 
         int maxScroll = Math.max(0, displayLines.size() - contentH);
@@ -160,6 +166,11 @@ public final class AiDiagnosisModal {
             }
         }
 
+        if (awaitingApproval) {
+            renderApprovalDock(canvas, state, pending, innerX, y + boxH - 7, innerW);
+            return;
+        }
+
         // 底部输入区域：分隔线 + 输入行 + 快捷键提示
         int sepY = y + boxH - 4;
         int inputY = y + boxH - 3;
@@ -188,12 +199,56 @@ public final class AiDiagnosisModal {
 
         String footer = inputFocused
                 ? (isFreeChat
-                ? "Enter:发送  Ctrl+N:新会话  Ctrl+L:历史  Ctrl+T:工具  Ctrl+U:清空  Tab:浏览  Ctrl+S:停止  Esc:关闭"
-                : "Enter:发送  Backspace:删字  Ctrl+U:清空  Ctrl+T:工具开关  Tab:浏览  Ctrl+S:停止  Esc:关闭")
+                ? "Enter:发送  Ctrl+N:新会话  Ctrl+L:历史  Ctrl+U:清空  Tab:浏览  Ctrl+S:停止  Esc:关闭"
+                : "Enter:发送  Backspace:删字  Ctrl+U:清空  Tab:浏览  Ctrl+S:停止  Esc:关闭")
                 : (isFreeChat
-                ? "↑/↓:滚动  Tab/Enter:输入  n:新会话  h:历史  [/]:切会话  t:工具  r:重试  s:停止  w:保存  Esc/q:关闭"
-                : "↑/↓/j/k:滚动  Tab/Enter:追问  t:工具开关  f:跟随  s:停止  r:重诊  w:保存  Esc/q:关闭");
+                ? "↑/↓:滚动  Tab/Enter:输入  n:新会话  h:历史  [/]:切会话  r:重试  s:停止  w:保存  Esc/q:关闭"
+                : "↑/↓/j/k:滚动  Tab/Enter:追问  f:跟随  s:停止  r:重诊  w:保存  Esc/q:关闭");
         canvas.drawText(innerX, footerY, footer, Theme.FG_MUTED, Theme.BG_MODAL, innerW, false);
+    }
+
+    private static void renderApprovalDock(
+            RenderCanvas canvas,
+            AppState state,
+            PendingToolApproval pending,
+            int innerX,
+            int startY,
+            int innerW) {
+        boolean isHigh = pending.getRiskLevel() == ToolRiskLevel.HIGH;
+        TextColor accent = isHigh ? Theme.FG_DANGER : Theme.FG_WARN;
+        String headerLabel = isHigh
+                ? "══ [高危运维指令待确认 - 需输入大写 YES 回车放行] "
+                : "══ [中危运维指令待确认 - 逐条人工审批] ";
+        int remainDash = Math.max(2, innerW - DisplayWidthUtils.displayWidth(headerLabel));
+        canvas.drawText(innerX, startY, headerLabel + repeatChar('═', remainDash),
+                accent, Theme.BG_MODAL, innerW, true);
+
+        canvas.drawPaddedText(innerX, startY + 1,
+                "指令: " + pending.getCommandSummary(),
+                Theme.FG_PRIMARY, Theme.BG_MODAL, innerW, true);
+        canvas.drawPaddedText(innerX, startY + 2,
+                "原因: " + pending.getReason(),
+                Theme.FG_ACCENT, Theme.BG_MODAL, innerW, false);
+        canvas.drawPaddedText(innerX, startY + 3,
+                "策略: [" + pending.getRiskLevel().getLabel() + "] " + pending.getPolicyHint(),
+                accent, Theme.BG_MODAL, innerW, false);
+
+        if (isHigh) {
+            String typed = tailToDisplayWidth(state.getAiApprovalInputBuffer(), Math.max(4, innerW - 36));
+            canvas.drawPaddedText(innerX, startY + 4,
+                    "高危确认> " + typed + "█  (输入大写 YES 回车执行，Esc 拒绝)",
+                    Theme.FG_PRIMARY, Theme.BG_SELECTED, innerW, true);
+            canvas.drawText(innerX, startY + 5,
+                    "输入 YES+Enter:允许执行  Esc:拒绝并回传AI  ↑/↓/PgUp/PgDn:滚动回看上下文  Ctrl+U:清空  Ctrl+S:停止",
+                    Theme.FG_MUTED, Theme.BG_MODAL, innerW, false);
+        } else {
+            canvas.drawPaddedText(innerX, startY + 4,
+                    "是否允许执行?  [y] 允许本次执行   [n / Esc] 拒绝并让 AI 改给替代方案",
+                    accent, Theme.BG_BASE, innerW, true);
+            canvas.drawText(innerX, startY + 5,
+                    "y:允许执行  n/Esc:拒绝  ↑/↓/PgUp/PgDn:滚动回看分析依据  s/Ctrl+S:停止整轮对话",
+                    Theme.FG_MUTED, Theme.BG_MODAL, innerW, false);
+        }
     }
 
     private static void renderChatHistoryModal(
@@ -382,7 +437,7 @@ public final class AiDiagnosisModal {
                 lines.add("  - 粘贴一段 jstack 栈或 GC 日志片段，请 AI 协助定位瓶颈");
                 lines.add("  - 咨询 JVM 参数调优或 Linux / macOS 排查命令（如 ss / lsof / jstack）");
                 lines.add("");
-                lines.add("提示：按 t / Ctrl+T 开关只读工具；按 n / Ctrl+N 新建会话；按 h / Ctrl+L 切换历史；按 w 导出 Markdown。");
+                lines.add("提示：已默认开启只读自动查证与中高危运维人工审批；按 n / Ctrl+N 新建会话；按 h / Ctrl+L 切换历史；按 w 导出 Markdown。");
             } else {
                 lines.add("按 r 立即收集当前目标除堆直方图外的全量运行态数据并开始 AI 诊断。");
             }
@@ -445,6 +500,8 @@ public final class AiDiagnosisModal {
                 || trimmed.startsWith("【")
                 || trimmed.startsWith("[我]")
                 || trimmed.startsWith("[工具]")
+                || trimmed.startsWith("[运维工具]")
+                || trimmed.startsWith("[已拒绝]")
                 || "[思考过程]".equals(trimmed)
                 || "[诊断结论]".equals(trimmed)
                 || "[AI 回答]".equals(trimmed)
@@ -456,10 +513,13 @@ public final class AiDiagnosisModal {
         if (trimmed.startsWith("[我]")) {
             return Theme.FG_SUCCESS;
         }
-        if (trimmed.startsWith("[已拦截]")) {
+        if (trimmed.startsWith("[已拦截]") || trimmed.startsWith("[已拒绝]")) {
             return Theme.FG_WARN;
         }
-        if (trimmed.startsWith("[工具]")) {
+        if (trimmed.startsWith("[已取消]")) {
+            return Theme.FG_MUTED;
+        }
+        if (trimmed.startsWith("[工具]") || trimmed.startsWith("[运维工具]")) {
             return Theme.FG_ACCENT;
         }
         if (trimmed.startsWith("[系统采样]")) {

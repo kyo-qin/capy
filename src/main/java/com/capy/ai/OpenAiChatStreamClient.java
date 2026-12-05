@@ -181,11 +181,12 @@ public class OpenAiChatStreamClient {
     }
 
     /**
-     * 可中断的流式请求句柄（支持从 TUI 线程随时停止生成）。
+     * 可中断的流式请求句柄（支持从 TUI 线程随时停止生成或唤醒挂起审批）。
      */
     public static final class StreamHandle {
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private final AtomicReference<HttpURLConnection> connectionRef = new AtomicReference<HttpURLConnection>();
+        private final AtomicReference<Runnable> cancelHookRef = new AtomicReference<Runnable>();
 
         public boolean isCancelled() {
             return cancelled.get();
@@ -198,12 +199,35 @@ public class OpenAiChatStreamClient {
             }
         }
 
+        public void bindCancelHook(Runnable hook) {
+            cancelHookRef.set(hook);
+            if (cancelled.get() && hook != null) {
+                if (cancelHookRef.compareAndSet(hook, null)) {
+                    try {
+                        hook.run();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+
+        public void clearCancelHook() {
+            cancelHookRef.set(null);
+        }
+
         public void cancel() {
             cancelled.set(true);
             HttpURLConnection conn = connectionRef.get();
             if (conn != null) {
                 try {
                     conn.disconnect();
+                } catch (Exception ignored) {
+                }
+            }
+            Runnable hook = cancelHookRef.getAndSet(null);
+            if (hook != null) {
+                try {
+                    hook.run();
                 } catch (Exception ignored) {
                 }
             }

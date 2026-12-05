@@ -29,6 +29,7 @@ public class AiDiagnosisSession {
         IDLE("就绪"),
         COLLECTING("采集中"),
         STREAMING("流式输出中"),
+        AWAITING_APPROVAL("待用户确认"),
         COMPLETED("已完成"),
         FAILED("失败"),
         CANCELLED("已停止");
@@ -68,6 +69,7 @@ public class AiDiagnosisSession {
         private final List<AiChatMessage> history;
         private final String fullText;
         private final String errorMessage;
+        private final PendingToolApproval pendingApproval;
 
         public Snapshot(
                 Mode mode,
@@ -89,7 +91,7 @@ public class AiDiagnosisSession {
                     startedAtMs, startedAtMs, finishedAtMs,
                     finishedAtMs > 0L ? finishedAtMs : startedAtMs,
                     status, statusMessage, collectedDimensions, promptChars, turnCount,
-                    "", "", history, fullText, errorMessage);
+                    "", "", history, fullText, errorMessage, null);
         }
 
         public Snapshot(
@@ -113,6 +115,34 @@ public class AiDiagnosisSession {
                 List<AiChatMessage> history,
                 String fullText,
                 String errorMessage) {
+            this(sequenceNo, mode, targetPid, targetAppName, model, endpointUrl,
+                    createdAtMs, startedAtMs, finishedAtMs, lastActiveAtMs,
+                    status, statusMessage, collectedDimensions, promptChars, turnCount,
+                    title, lastPreview, history, fullText, errorMessage, null);
+        }
+
+        public Snapshot(
+                int sequenceNo,
+                Mode mode,
+                int targetPid,
+                String targetAppName,
+                String model,
+                String endpointUrl,
+                long createdAtMs,
+                long startedAtMs,
+                long finishedAtMs,
+                long lastActiveAtMs,
+                Status status,
+                String statusMessage,
+                List<String> collectedDimensions,
+                int promptChars,
+                int turnCount,
+                String title,
+                String lastPreview,
+                List<AiChatMessage> history,
+                String fullText,
+                String errorMessage,
+                PendingToolApproval pendingApproval) {
             this.sequenceNo = sequenceNo;
             this.mode = mode == null ? Mode.DIAGNOSIS : mode;
             this.targetPid = targetPid;
@@ -135,6 +165,7 @@ public class AiDiagnosisSession {
                     : Collections.unmodifiableList(new ArrayList<AiChatMessage>(history));
             this.fullText = fullText;
             this.errorMessage = errorMessage;
+            this.pendingApproval = pendingApproval;
         }
 
         public int getSequenceNo() {
@@ -225,13 +256,19 @@ public class AiDiagnosisSession {
             return errorMessage;
         }
 
+        public PendingToolApproval getPendingApproval() {
+            return pendingApproval;
+        }
+
         public long getElapsedMs() {
             long end = finishedAtMs > 0L ? finishedAtMs : System.currentTimeMillis();
             return Math.max(0L, end - startedAtMs);
         }
 
         public boolean isActive() {
-            return status == Status.COLLECTING || status == Status.STREAMING;
+            return status == Status.COLLECTING
+                    || status == Status.STREAMING
+                    || status == Status.AWAITING_APPROVAL;
         }
 
         public boolean isEmptyConversation() {
@@ -260,6 +297,7 @@ public class AiDiagnosisSession {
     private String title = "";
     private String draftInput = "";
     private String errorMessage = "";
+    private PendingToolApproval pendingApproval = null;
 
     private final List<AiChatMessage> history = new ArrayList<AiChatMessage>();
     private final StringBuilder currentReasoningBuffer = new StringBuilder();
@@ -326,7 +364,33 @@ public class AiDiagnosisSession {
                 && currentReasoningBuffer.length() == 0
                 && currentContentBuffer.length() == 0
                 && status != Status.COLLECTING
-                && status != Status.STREAMING;
+                && status != Status.STREAMING
+                && status != Status.AWAITING_APPROVAL;
+    }
+
+    public synchronized void beginToolApproval(PendingToolApproval approval) {
+        if (approval == null || status == Status.CANCELLED) {
+            return;
+        }
+        this.pendingApproval = approval;
+        this.status = Status.AWAITING_APPROVAL;
+        this.statusMessage = "等待用户确认" + approval.getRiskLevel().getLabel() + "运维指令";
+    }
+
+    public synchronized void finishToolApproval(PendingToolApproval approval, String nextStatusMessage) {
+        if (this.pendingApproval == approval) {
+            this.pendingApproval = null;
+        }
+        if (status == Status.AWAITING_APPROVAL) {
+            this.status = Status.STREAMING;
+            if (nextStatusMessage != null && !nextStatusMessage.isEmpty()) {
+                this.statusMessage = nextStatusMessage;
+            }
+        }
+    }
+
+    public synchronized PendingToolApproval getPendingApproval() {
+        return pendingApproval;
     }
 
     public synchronized void setSystemPrompt(String systemPrompt) {
@@ -472,8 +536,19 @@ public class AiDiagnosisSession {
             return;
         }
         String display;
-        if (!result.isAllowed()) {
+        AiToolExecutionResult.ExecutionStatus execStatus = result.getExecutionStatus();
+        if (execStatus == AiToolExecutionResult.ExecutionStatus.USER_DENIED) {
+            display = "[已拒绝][" + result.getRiskLevel().getLabel() + "] "
+                    + result.getCommandSummary() + " -> 用户拒绝执行";
+        } else if (execStatus == AiToolExecutionResult.ExecutionStatus.CANCELLED) {
+            display = "[已取消] " + result.getCommandSummary();
+        } else if (!result.isAllowed()) {
             display = "[已拦截] " + result.getCommandSummary() + " -> " + result.getOutput();
+        } else if ("run_ops_cmd".equals(result.getToolName())) {
+            display = "[运维工具][" + result.getRiskLevel().getLabel() + "] "
+                    + result.getCommandSummary()
+                    + " (" + result.getDurationMs() + "ms)\n"
+                    + result.getDisplayPreview();
         } else {
             display = "[工具] " + result.getCommandSummary()
                     + " (" + result.getDurationMs() + "ms)\n"
@@ -510,6 +585,10 @@ public class AiDiagnosisSession {
     }
 
     public synchronized void markCancelled() {
+        if (pendingApproval != null) {
+            pendingApproval.cancel();
+            pendingApproval = null;
+        }
         if (status == Status.COMPLETED || status == Status.FAILED) {
             return;
         }
@@ -521,6 +600,10 @@ public class AiDiagnosisSession {
     }
 
     public synchronized void clearConversation() {
+        if (pendingApproval != null) {
+            pendingApproval.cancel();
+            pendingApproval = null;
+        }
         history.clear();
         currentReasoningBuffer.setLength(0);
         currentContentBuffer.setLength(0);
@@ -609,7 +692,8 @@ public class AiDiagnosisSession {
                 buildLastPreviewLocked(),
                 history,
                 renderDisplayTextLocked(),
-                errorMessage);
+                errorMessage,
+                pendingApproval);
     }
 
     private static String deriveSessionTitle(String userText) {

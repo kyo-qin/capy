@@ -5,7 +5,10 @@ import com.googlecode.lanterna.graphics.BasicTextImage;
 import com.capy.ai.AiChatMessage;
 import com.capy.ai.AiDiagnosisSession;
 import com.capy.ai.AiDiagnosticContextBuilder;
+import com.capy.ai.AiToolMode;
 import com.capy.ai.OpenAiChatStreamClient;
+import com.capy.ai.PendingToolApproval;
+import com.capy.ai.ToolRiskLevel;
 import com.capy.config.AiConfig;
 import com.capy.config.AppConfig;
 import com.capy.model.DiagnosticReport;
@@ -239,7 +242,7 @@ public class AiDiagnosisTest {
         Assert.assertTrue(completedText.contains("[已完成]"));
         Assert.assertTrue(completedText.contains("核心结论"));
         Assert.assertTrue(completedText.contains("w:保存"));
-        Assert.assertTrue(completedText.contains("工具:开(只读白名单)"));
+        Assert.assertTrue(completedText.contains("工具:只读+审批"));
     }
 
     @Test
@@ -423,6 +426,54 @@ public class AiDiagnosisTest {
         Assert.assertSame(fallback, afterLastRemoved);
         Assert.assertEquals(1, state.getAiChatSessionCount());
         Assert.assertEquals(0, state.getActiveAiChatSessionIndex());
+    }
+
+    @Test
+    public void testAiModalPendingApprovalDockAndThreeTierCycle() {
+        AppConfig cfg = Main.parseArgs(new String[]{
+                "--ai-url", "https://api.deepseek.com",
+                "--ai-key", "sk-test-1234567890"
+        });
+        AppState state = new AppState(cfg);
+        Assert.assertEquals(AiToolMode.READ_AND_APPROVE_OPS, state.getAiToolMode());
+        Assert.assertEquals(AiToolMode.DISABLED, state.cycleAiToolMode());
+        Assert.assertEquals(AiToolMode.READ_ONLY, state.cycleAiToolMode());
+        Assert.assertEquals(AiToolMode.READ_AND_APPROVE_OPS, state.cycleAiToolMode());
+
+        state.setAiToolMode(AiToolMode.READ_AND_APPROVE_OPS);
+        AiDiagnosisSession session = new AiDiagnosisSession(
+                AiDiagnosisSession.Mode.FREE_CHAT,
+                "deepseek-chat",
+                "https://api.deepseek.com/v1/chat/completions",
+                AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(AiToolMode.READ_AND_APPROVE_OPS));
+        session.beginUserTurn("帮我触发一次 GC 并清理临时文件", "分析中");
+        state.addAndActivateAiChatSession(session);
+        state.setActiveModal(AppState.ModalType.AI_CHAT);
+
+        // 中危审批渲染
+        PendingToolApproval med = new PendingToolApproval(
+                "call_1", "run_ops_cmd", ToolRiskLevel.MEDIUM,
+                "jcmd 12345 GC.run", "主动触发一次 Full GC 观察老年代回收情况",
+                "JVM 干预诊断指令: GC.run");
+        session.beginToolApproval(med);
+        String medScreen = renderToString(state, 120, 34);
+        Assert.assertTrue(medScreen.contains("工具:只读+审批"));
+        Assert.assertTrue(medScreen.contains("中危运维指令待确认"));
+        Assert.assertTrue(medScreen.contains("jcmd 12345 GC.run"));
+        Assert.assertTrue(medScreen.contains("[y] 允许本次执行"));
+
+        // 高危审批渲染（带 YES 输入回显）
+        med.deny();
+        PendingToolApproval high = new PendingToolApproval(
+                "call_2", "run_ops_cmd", ToolRiskLevel.HIGH,
+                "rm /tmp/old-dump.hprof", "清理过期堆转储释放磁盘空间",
+                "文件删除/截断/移动操作（rm）");
+        session.beginToolApproval(high);
+        state.setAiApprovalInputBuffer("YE");
+        String highScreen = renderToString(state, 120, 34);
+        Assert.assertTrue(highScreen.contains("高危运维指令待确认"));
+        Assert.assertTrue(highScreen.contains("rm /tmp/old-dump.hprof"));
+        Assert.assertTrue(highScreen.contains("高危确认> YE"));
     }
 
     private static String renderToString(AppState state, int w, int h) {

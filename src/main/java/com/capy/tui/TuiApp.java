@@ -10,8 +10,12 @@ import com.googlecode.lanterna.terminal.Terminal;
 import com.capy.ai.AiAgentHarness;
 import com.capy.ai.AiDiagnosisSession;
 import com.capy.ai.AiDiagnosticContextBuilder;
+import com.capy.ai.AiToolMode;
 import com.capy.ai.LocalReadOnlyToolHarness;
 import com.capy.ai.OpenAiChatStreamClient;
+import com.capy.ai.OpsAuditLogger;
+import com.capy.ai.PendingToolApproval;
+import com.capy.ai.ToolRiskLevel;
 import com.capy.collector.DiagnosticService;
 import com.capy.collector.GcCollector;
 import com.capy.config.AiConfig;
@@ -86,7 +90,10 @@ public class TuiApp {
         this.diagnosticService = new DiagnosticService(this.config);
         this.aiAgentHarness = new AiAgentHarness(
                 this.aiClient,
-                new LocalReadOnlyToolHarness(this.diagnosticService, this.config.isMaskSensitiveArgs()));
+                new LocalReadOnlyToolHarness(
+                        this.diagnosticService,
+                        this.config.isMaskSensitiveArgs(),
+                        new OpsAuditLogger(this.config.getExportDir())));
         this.workerPool = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "capy-worker");
             t.setDaemon(true);
@@ -441,6 +448,11 @@ public class TuiApp {
                 return;
             }
             if (modal == AppState.ModalType.AI_DIAGNOSIS || modal == AppState.ModalType.AI_CHAT) {
+                PendingToolApproval pending = getActivePendingApproval(modal);
+                if (pending != null && !pending.isResolved()) {
+                    denyPendingApproval(pending);
+                    return;
+                }
                 if (modal == AppState.ModalType.AI_CHAT) {
                     saveCurrentChatDraft();
                     state.setAiChatHistoryView(false);
@@ -1247,7 +1259,7 @@ public class TuiApp {
                 AiDiagnosisSession.Mode.FREE_CHAT,
                 aiConfig.getModel(),
                 aiConfig.getEndpointUrl(),
-                AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.isAiToolsEnabled()));
+                AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.getAiToolMode()));
     }
 
     private void saveCurrentChatDraft() {
@@ -1257,9 +1269,27 @@ public class TuiApp {
         }
     }
 
+    private PendingToolApproval getActivePendingApproval(AppState.ModalType modal) {
+        AiDiagnosisSession session = (modal == AppState.ModalType.AI_CHAT)
+                ? state.getAiChatSession() : state.getAiSession();
+        return session == null ? null : session.getPendingApproval();
+    }
+
+    private void denyPendingApproval(PendingToolApproval pending) {
+        state.setAiApprovalInputBuffer("");
+        if (pending != null && pending.deny()) {
+            state.showToast("已拒绝执行该指令，AI 将继续给出替代方案", 2500L);
+        }
+    }
+
     private void handleAiModalKey(AppState.ModalType modal, KeyStroke key) {
         if (modal == AppState.ModalType.AI_CHAT && state.isAiChatHistoryView()) {
             handleAiChatHistoryKey(key);
+            return;
+        }
+        PendingToolApproval pending = getActivePendingApproval(modal);
+        if (pending != null && !pending.isResolved()) {
+            handlePendingApprovalKey(pending, key);
             return;
         }
         KeyType kt = key.getKeyType();
@@ -1309,8 +1339,6 @@ public class TuiApp {
                     } else if (lowerCtrl == 's') {
                         cancelActiveAiDiagnosis();
                         state.showToast("已停止当前 AI 流式生成", 2000L);
-                    } else if (lowerCtrl == 't') {
-                        toggleAiToolsEnabled();
                     } else if (lowerCtrl == 'n' && modal == AppState.ModalType.AI_CHAT) {
                         startNewAiChatSession();
                     } else if (lowerCtrl == 'l' && modal == AppState.ModalType.AI_CHAT) {
@@ -1355,8 +1383,6 @@ public class TuiApp {
         } else if (lower == 's') {
             cancelActiveAiDiagnosis();
             state.showToast("已停止当前 AI 流式生成", 2000L);
-        } else if (lower == 't') {
-            toggleAiToolsEnabled();
         } else if (lower == 'r') {
             if (modal == AppState.ModalType.AI_CHAT) {
                 retryLastFreeChatTurn();
@@ -1376,6 +1402,87 @@ public class TuiApp {
             stepAiChatSession(1);
         } else if (lower == 'w') {
             exportAiDiagnosisMarkdown(modal);
+        }
+    }
+
+    private void handlePendingApprovalKey(PendingToolApproval pending, KeyStroke key) {
+        KeyType kt = key.getKeyType();
+        if (kt == KeyType.ArrowUp) {
+            scrollAiModal(-1);
+            return;
+        }
+        if (kt == KeyType.ArrowDown) {
+            scrollAiModal(1);
+            return;
+        }
+        if (kt == KeyType.PageUp) {
+            scrollAiModal(-8);
+            return;
+        }
+        if (kt == KeyType.PageDown) {
+            scrollAiModal(8);
+            return;
+        }
+
+        if (kt == KeyType.Character && key.getCharacter() != null && key.isCtrlDown()) {
+            char ctrlChar = Character.toLowerCase(key.getCharacter());
+            if (ctrlChar == 's') {
+                cancelActiveAiDiagnosis();
+                state.showToast("已停止当前 AI 对话并取消审批", 2000L);
+            } else if (ctrlChar == 'u' && pending.getRiskLevel() == ToolRiskLevel.HIGH) {
+                state.setAiApprovalInputBuffer("");
+            }
+            return;
+        }
+
+        if (pending.getRiskLevel() == ToolRiskLevel.HIGH) {
+            if (kt == KeyType.Backspace) {
+                String cur = state.getAiApprovalInputBuffer();
+                if (!cur.isEmpty()) {
+                    state.setAiApprovalInputBuffer(cur.substring(0, cur.length() - 1));
+                }
+                return;
+            }
+            if (kt == KeyType.Enter) {
+                String input = state.getAiApprovalInputBuffer().trim();
+                if ("YES".equals(input)) {
+                    state.setAiApprovalInputBuffer("");
+                    if (pending.approve()) {
+                        state.showToast("已确认执行高危指令，正在运行...", 2500L);
+                    }
+                } else if ("n".equalsIgnoreCase(input) || "no".equalsIgnoreCase(input)) {
+                    denyPendingApproval(pending);
+                } else {
+                    state.showToast("高危确认请输入大写 YES 后回车放行，或按 Esc 拒绝", 2500L);
+                }
+                return;
+            }
+            if (kt == KeyType.Character && key.getCharacter() != null && !key.isAltDown()) {
+                char ch = key.getCharacter();
+                if (ch >= 32 && ch != 127) {
+                    String cur = state.getAiApprovalInputBuffer();
+                    if (cur.length() < 16) {
+                        state.setAiApprovalInputBuffer(cur + ch);
+                    }
+                }
+            }
+            return;
+        }
+
+        // 中危指令确认：y 允许，n 拒绝，s 停止本轮
+        if (kt == KeyType.Character && key.getCharacter() != null && !key.isAltDown()) {
+            char lower = Character.toLowerCase(key.getCharacter());
+            if (lower == 'y') {
+                state.setAiApprovalInputBuffer("");
+                if (pending.approve()) {
+                    state.showToast("已允许执行中危指令，正在运行...", 2200L);
+                }
+            } else if (lower == 'n') {
+                denyPendingApproval(pending);
+            } else if (lower == 's') {
+                cancelActiveAiDiagnosis();
+                state.showToast("已停止当前 AI 对话并取消审批", 2000L);
+            }
         }
     }
 
@@ -1499,7 +1606,7 @@ public class TuiApp {
         if (target == null) {
             return;
         }
-        target.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.isAiToolsEnabled()));
+        target.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.getAiToolMode()));
         state.setAiInputBuffer(target.getDraftInput());
         state.setAiModalScroll(0);
         state.setAiModalLastMaxScroll(0);
@@ -1700,8 +1807,10 @@ public class TuiApp {
 
         cancelActiveAiDiagnosis();
         if (modal == AppState.ModalType.AI_CHAT) {
-            session.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.isAiToolsEnabled()));
+            session.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.getAiToolMode()));
             session.setDraftInput("");
+        } else {
+            session.setSystemPrompt(AiDiagnosticContextBuilder.buildDiagnosisSystemPrompt(state.getAiToolMode()));
         }
         session.beginUserTurn(userText, "正在等待 AI 流式回复");
         state.setAiModalAutoFollow(true);
@@ -1720,7 +1829,7 @@ public class TuiApp {
             return;
         }
         cancelActiveAiDiagnosis();
-        chatSession.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.isAiToolsEnabled()));
+        chatSession.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.getAiToolMode()));
         String retried = chatSession.prepareRetryLastUserTurn("正在重试最后一次提问");
         if (retried.isEmpty()) {
             return;
@@ -1729,25 +1838,16 @@ public class TuiApp {
         dispatchAsyncSessionStream(chatSession, aiConfig);
     }
 
-    private void toggleAiToolsEnabled() {
-        boolean next = !state.isAiToolsEnabled();
-        state.setAiToolsEnabled(next);
-        AiDiagnosisSession chatSession = state.getAiChatSession();
-        if (chatSession != null) {
-            chatSession.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(next));
-        }
-        state.showToast(next ? "已开启 AI 只读工具调用（仅白名单系统/JVM命令）" : "已关闭 AI 工具调用（纯文本对话）", 2500L);
-    }
-
     private void dispatchAsyncSessionStream(final AiDiagnosisSession session, final AiConfig aiConfig) {
         final OpenAiChatStreamClient.StreamHandle handle = new OpenAiChatStreamClient.StreamHandle();
         activeAiHandle.set(handle);
+        final AiToolMode toolMode = state.getAiToolMode();
 
         aiExecutor.submit(new Runnable() {
             @Override
             public void run() {
                 try {
-                    aiAgentHarness.runTurn(aiConfig, session, state.isAiToolsEnabled(), handle);
+                    aiAgentHarness.runTurn(aiConfig, session, toolMode, handle);
                 } catch (Exception e) {
                     if (handle.isCancelled()) {
                         session.markCancelled();
@@ -1764,6 +1864,7 @@ public class TuiApp {
     }
 
     private void cancelActiveAiDiagnosis() {
+        state.setAiApprovalInputBuffer("");
         OpenAiChatStreamClient.StreamHandle handle = activeAiHandle.getAndSet(null);
         if (handle != null) {
             handle.cancel();

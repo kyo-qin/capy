@@ -71,15 +71,20 @@ Terminal-native multi-turn chat supporting multiple concurrent conversations (wi
 
 ## AIOps & Shell AI Harness
 
-Built in pure Java 8 over standard `HttpURLConnection` with zero extra framework dependencies, supporting SSE streaming and OpenAI Function Calling:
+Built in pure Java 8 over standard `HttpURLConnection` with zero extra framework dependencies, supporting SSE streaming (including reasoning streams `reasoning_content`) and up to 6 rounds of OpenAI Function Calling ReAct orchestration:
 
-- **Target AI Diagnosis (`I`)**: Automatically collects all non-heap runtime data (process/OS health, risk check, JStack & pools, locks, hot threads, stack diff, GC, network, and VM tuning) for streaming diagnosis, and supports multi-turn follow-up questions with full context retained.
-- **Multi-Session Terminal AI Chat (`C`)**: Open a persistent terminal chat modal anytime without locking a JVM—ideal for air-gapped or intranet terminals connected to internal OpenAI-compatible endpoints. Start new conversations (`Ctrl+N` / `n`), browse & switch back to in-memory history (`Ctrl+L` / `h` or `[`/`]`), and export transcripts to Markdown (`w`).
-- **Guarded Tool Harness**: Lets the model inspect live host/JVM state via 4 built-in read-only tools (toggle anytime with **`t`** or **`Ctrl+T`**):
+- **Target AI Diagnosis (`I`)**: Automatically collects all non-heap runtime data (process/OS health, risk check, JStack & pools, locks, hot threads, stack diff, GC, network, and VM tuning) for streaming diagnosis, and supports multi-turn follow-up questions with full context retained (follow-ups can also invoke local tools according to the active permission mode).
+- **Multi-Session Terminal AI Chat (`C`)**: Open a persistent terminal chat modal anytime without locking a JVM—ideal for air-gapped or intranet terminals connected to internal OpenAI-compatible endpoints. Start new conversations (`Ctrl+N` / `n`), browse, switch, or delete in-memory history (`Ctrl+L` / `h`, `[`/`]`, or `d`), and export transcripts to Markdown (`w`).
+- **Default `Read + Approved Ops` Mode**: Out of the box, read-only tools execute automatically while medium/high-risk ops commands require explicit human confirmation—no manual mode switching needed.
+- **4 Auto-Executed Read-Only Tools**:
   - `list_java_processes`: Lists running local JVMs and resource usage.
   - `get_host_resources`: Reads effective/available memory, Swap, CPU cores, and 1m load average.
   - `inspect_jvm_process`: Runs non-heap multi-dimensional inspection for a given PID.
   - `run_readonly_cmd`: Executes a single allowlisted read-only OS/JDK binary directly via `ProcessBuilder` (**never via `sh -c`**), blocking shell metacharacters, write flags, blocking interactive flags, and sensitive credential paths (`.ssh`, `/etc/shadow`, `.env`, etc.), with output masking and an 8s timeout.
+- **Controlled Medium/High-Risk Ops Tool (`run_ops_cmd`) with Human Approval & Audit Log**: Enabled by default; requires the model to state a clear `reason`, pauses for per-command confirmation in an inline bottom approval dock (**never remembered/auto-approved**, while keeping `↑`/`↓` scrolling available to review context):
+  - **5 Controlled Categories**: JVM deep ops (`jmap`, `jcmd`, `jinfo -flag`, `jstack -F`), process & service control (`kill`, `pkill`, `systemctl`, `service`, `launchctl`, `docker`), disk cleanup & archiving (`truncate`, `rm`, `mv`, `cp`, `tar`, `gzip`, `zip`), network probing & capture (`curl`, `wget`, `tcpdump -c`), and system/permission changes (`sysctl -w`, `chmod`, `chown`, `mkdir`, `touch`). Always executed directly via `ProcessBuilder` (**never `sh -c`**) with a 30s timeout, `Ctrl+S` process cancellation, and hard redlines blocking `/`, `/etc`, `/usr`, `/System`, wildcards, `..`, `kill <= 1`, core daemons, and sensitive credentials.
+  - **Tiered Anti-Misclick Confirmation**: **Medium-risk** commands accept `y` (allow) or `n`/`Esc` (deny); **High-risk** commands (`kill`, `rm`, `truncate`, service restarts, `sysctl -w`, `jinfo` flag edits, `jstack -F`, etc.) require typing uppercase `YES` + `Enter`. Denials feed back to the model so it pivots to safer alternatives.
+  - **Local Audit Trail**: Every policy block, approval decision, masked command, reason, exit code, and duration is appended to `<exportDir>/capy-ops-audit.log` (default `./reports/capy-ops-audit.log`).
 
 ## Requirements
 
@@ -106,7 +111,7 @@ CAPY_AI_KEY="sk-your-api-key"
 CAPY_AI_MODEL="deepseek-chat"
 ```
 
-For intranet deployments, point `CAPY_AI_URL` to your internal OpenAI Chat Completions endpoint (supports base URLs, `/v1`, or full `/v1/chat/completions`). Existing `SYSTOOL_AI_*` variables remain backward-compatible, and values can also be overridden via environment variables or `--ai-url` / `--ai-key` / `--ai-model`.
+For intranet deployments, point `CAPY_AI_URL` to your internal OpenAI Chat Completions endpoint (supports base URLs, `/v1`, or full `/v1/chat/completions`). Also supports `OPENAI_BASE_URL` / `OPENAI_API_KEY`, legacy `SYSTOOL_AI_*` environment variables, `-Dcapy.ai.*` system properties, or CLI flags `--ai-url` / `--ai-key` / `--ai-model`.
 
 ### 3. Start & Stop
 
@@ -137,8 +142,9 @@ java -jar target/capy.jar --tune
 | `I` (uppercase) | Run streaming AI diagnosis (non-heap data) for the target JVM |
 | `C` (uppercase) | Open standalone multi-turn AI chat modal |
 | `n` / `Ctrl+N` | Start a new conversation inside AI chat (keeps history in memory) |
-| `h` / `Ctrl+L` or `[`/`]` | Open conversation history list or cycle between chat sessions |
-| `t` / `Ctrl+T` | Toggle tool harness inside AI modals |
+| `h` / `Ctrl+L` or `[`/`]` | Open conversation history (`d` deletes) or cycle between chat sessions |
+| `y` / `n` / `YES+Enter` | Approve medium-risk (`y`), high-risk (`YES` + `Enter`), or deny (`n`/`Esc`) in approval dock |
+| `s` / `Ctrl+S` / `r` / `w` / `f` | In AI modal: stop stream/command / retry / export Markdown / toggle auto-follow |
 | `r` / `e` / `?` / `q` | Refresh / Export HTML / Help / Quit |
 
 ## Local Demo Target (agentApp)

@@ -41,6 +41,7 @@ public final class HelpAndExportModal {
             List<String> lines = Arrays.asList(
                     "全局: ←/→ (或 h/l, [/]) 左右切换视图 | 0-9 直达视图 | Tab 切换列表/详情焦点",
                     "      ↑/↓ (或 j/k) 选择与滚动 | r 刷新 | e 导出HTML | I(大写) AI诊断 | C(大写) AI对话 | ? 帮助 | q 退出",
+                    "AI 弹窗  : 默认只读自动+中高危人工审批(y/YES确认) | n 新会话 | h 历史 | w 导出MD | s 停止",
                     "[0]容量调优: 评估各VM堆/GC/Meta参数并给推荐值 | Enter 锁定/取消锁定目标",
                     "[1]应用发现: Enter 锁定/取消锁定目标 | s 切换排序(CPU/均CPU/MEM/PID) | / 过滤",
                     "[2]一键体检: r 重新扫描全维度风险 | Enter 直达选中风险对应视图",

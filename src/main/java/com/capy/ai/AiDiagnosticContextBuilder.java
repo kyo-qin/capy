@@ -75,7 +75,14 @@ public final class AiDiagnosticContextBuilder {
     }
 
     public static String buildSystemPrompt() {
-        return "你是一位资深的 Java / JVM 性能调优与线上故障排查专家。"
+        return buildDiagnosisSystemPrompt(AiToolMode.DISABLED);
+    }
+
+    /**
+     * 诊断模式系统提示词（首轮默认仅基于快照作答，追问时按需附带本机工具能力说明）。
+     */
+    public static String buildDiagnosisSystemPrompt(AiToolMode toolMode) {
+        String base = "你是一位资深的 Java / JVM 性能调优与线上故障排查专家。"
                 + "请基于工具采集到的目标 JVM 运行态信息，使用简体中文输出结构清晰、适合纯文本终端阅读的诊断报告。\n"
                 + "输出要求：\n"
                 + "1. 先给出【核心结论与健康评估】，明确当前是否存在紧急故障或瓶颈。\n"
@@ -83,36 +90,61 @@ public final class AiDiagnosticContextBuilder {
                 + "3. 给出【分级优化建议 (P0/P1/P2)】，尽量给出可直接落地的命令、参数或代码排查点。\n"
                 + "4. 给出【后续排查指引】；注意本次上下文已按策略排除堆直方图（避免触发额外开销或冗余数据），如怀疑内存泄漏可提示用户在 [9]堆直方图 手动采样验证。\n"
                 + "5. 控制篇幅精炼准确，避免空泛套话；对于受限未采集到的维度，请据实说明，不要臆测数据。";
+        if (toolMode == null || !toolMode.isToolsEnabled()) {
+            return base;
+        }
+        StringBuilder sb = new StringBuilder(base.length() + 420);
+        sb.append(base).append("\n\n");
+        appendToolCapabilitySection(sb, toolMode);
+        return sb.toString();
     }
 
     /**
-     * 自由多轮对话模式的系统提示词（默认启用本地只读诊断工具能力）。
+     * 自由多轮对话模式的系统提示词（默认启用只读诊断工具与受控运维审批能力）。
      */
     public static String buildFreeChatSystemPrompt() {
-        return buildFreeChatSystemPrompt(true);
+        return buildFreeChatSystemPrompt(AiToolMode.READ_AND_APPROVE_OPS);
     }
 
     /**
-     * 自由多轮对话模式的系统提示词（按需声明可用的本地只读系统工具）。
+     * 自由多轮对话模式的系统提示词（按需声明可用的本地系统工具）。
      */
     public static String buildFreeChatSystemPrompt(boolean toolsEnabled) {
-        StringBuilder sb = new StringBuilder(512);
+        return buildFreeChatSystemPrompt(toolsEnabled ? AiToolMode.READ_AND_APPROVE_OPS : AiToolMode.DISABLED);
+    }
+
+    /**
+     * 自由多轮对话模式的系统提示词（按工具权限档位声明可用工具与审批规则）。
+     */
+    public static String buildFreeChatSystemPrompt(AiToolMode toolMode) {
+        AiToolMode effective = toolMode == null ? AiToolMode.READ_AND_APPROVE_OPS : toolMode;
+        StringBuilder sb = new StringBuilder(640);
         sb.append("你是一位资深的 Java / JVM、Linux/macOS 运维与分布式系统排查专家。")
                 .append("用户正在纯文本黑屏终端中通过 Capy 工具与你进行多轮技术对话。\n")
                 .append("回答要求：\n")
                 .append("1. 全程使用简体中文，结论先行、条理清晰、避免冗长寒暄，适合纯文本终端阅读。\n")
                 .append("2. 涉及命令、JVM 参数或排查步骤时，直接给出可复制执行的命令与关键指标判断标准。\n")
                 .append("3. 对不确定的环境差异请明确提示前提条件，严禁编造不存在的参数或工具输出。\n");
-        if (toolsEnabled) {
-            sb.append("\n当前运行环境：").append(OsDetector.describeEnvironment()).append('\n');
-            sb.append("已为你开启只读本机工具能力（严禁修改系统状态，且所有命令均受严格只读白名单保护）：\n")
-                    .append("- list_java_processes: 列出本机全部 Java 进程 PID 与资源概览\n")
-                    .append("- get_host_resources: 查看宿主机有效内存、Swap、CPU 核数与负载\n")
-                    .append("- inspect_jvm_process: 对指定 PID 执行非堆综合排查（线程/锁/GC/网络/参数）\n")
-                    .append("- run_readonly_cmd: 直接执行单条白名单只读命令（禁止管道、重定向与写参数；macOS 下 top 需带 -l 1，Linux 下 top 需带 -b -n 1）\n")
-                    .append("当用户询问本机系统状态、进程、端口、磁盘、负载或某个 Java 应用情况时，请主动先调用工具查证真实数据再作答；若工具被安全策略拒绝，请如实说明不要编造结果。");
+        if (effective.isToolsEnabled()) {
+            appendToolCapabilitySection(sb, effective);
         }
         return sb.toString();
+    }
+
+    private static void appendToolCapabilitySection(StringBuilder sb, AiToolMode mode) {
+        sb.append("\n当前运行环境：").append(OsDetector.describeEnvironment()).append('\n');
+        sb.append("已为你开启只读本机工具能力（所有命令均受白名单保护，严禁通过 Shell 管道/重定向执行）：\n")
+                .append("- list_java_processes: 列出本机全部 Java 进程 PID 与资源概览\n")
+                .append("- get_host_resources: 查看宿主机有效内存、Swap、CPU 核数与负载\n")
+                .append("- inspect_jvm_process: 对指定 PID 执行非堆综合排查（线程/锁/GC/网络/参数）\n")
+                .append("- run_readonly_cmd: 直接执行单条白名单只读命令（禁止管道、重定向与写参数；macOS 下 top 需带 -l 1，Linux 下 top 需带 -b -n 1）\n");
+        if (mode.isOpsApprovalEnabled()) {
+            sb.append("同时已开启【受控运维审批】能力，必要时可调用 run_ops_cmd 执行中高危运维或 JVM 深度操作：\n")
+                    .append("- run_ops_cmd: 覆盖 JVM 深度诊断(jmap/jcmd/jinfo调参/jstack -F)、进程与服务治理(kill/pkill/systemctl/service/launchctl/docker)、磁盘清理归档(truncate/rm/mv/cp/tar/gzip/zip)、网络探测抓包(curl/wget/tcpdump -c)、系统与权限变更(sysctl -w/chmod/chown/mkdir/touch)。\n")
+                    .append("使用规范：优先使用只读工具查证事实；确需变更或深度操作时再调用 run_ops_cmd，并必须在 reason 中清晰写明操作目的与潜在影响。每次执行都会暂停等待用户人工确认；若用户拒绝，请立刻尊重决定，不要重复发起同一指令，改给替代方案或手动步骤。");
+        } else {
+            sb.append("当用户询问本机系统状态、进程、端口、磁盘、负载或某个 Java 应用情况时，请主动先调用只读工具查证真实数据再作答；若工具被安全策略拒绝，请如实说明不要编造结果。");
+        }
     }
 
     /**

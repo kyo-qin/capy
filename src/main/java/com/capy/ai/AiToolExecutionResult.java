@@ -1,9 +1,16 @@
 package com.capy.ai;
 
 /**
- * 本地只读工具调用执行结果不可变 DTO。
+ * 本地工具调用执行结果不可变 DTO。
  */
 public final class AiToolExecutionResult {
+
+    public enum ExecutionStatus {
+        EXECUTED,
+        POLICY_BLOCKED,
+        USER_DENIED,
+        CANCELLED
+    }
 
     private final String toolCallId;
     private final String toolName;
@@ -13,6 +20,8 @@ public final class AiToolExecutionResult {
     private final long durationMs;
     private final String output;
     private final String displayPreview;
+    private final ToolRiskLevel riskLevel;
+    private final ExecutionStatus executionStatus;
 
     public AiToolExecutionResult(
             String toolCallId,
@@ -23,6 +32,21 @@ public final class AiToolExecutionResult {
             long durationMs,
             String output,
             String displayPreview) {
+        this(toolCallId, toolName, commandSummary, allowed, success, durationMs, output, displayPreview,
+                ToolRiskLevel.LOW, allowed ? ExecutionStatus.EXECUTED : ExecutionStatus.POLICY_BLOCKED);
+    }
+
+    public AiToolExecutionResult(
+            String toolCallId,
+            String toolName,
+            String commandSummary,
+            boolean allowed,
+            boolean success,
+            long durationMs,
+            String output,
+            String displayPreview,
+            ToolRiskLevel riskLevel,
+            ExecutionStatus executionStatus) {
         this.toolCallId = toolCallId == null ? "" : toolCallId;
         this.toolName = toolName == null ? "" : toolName;
         this.commandSummary = commandSummary == null ? "" : commandSummary;
@@ -31,6 +55,10 @@ public final class AiToolExecutionResult {
         this.durationMs = Math.max(0L, durationMs);
         this.output = output == null ? "" : output;
         this.displayPreview = displayPreview == null ? "" : displayPreview;
+        this.riskLevel = riskLevel == null ? ToolRiskLevel.LOW : riskLevel;
+        this.executionStatus = executionStatus == null
+                ? (allowed ? ExecutionStatus.EXECUTED : ExecutionStatus.POLICY_BLOCKED)
+                : executionStatus;
     }
 
     public String getToolCallId() {
@@ -63,5 +91,13 @@ public final class AiToolExecutionResult {
 
     public String getDisplayPreview() {
         return displayPreview;
+    }
+
+    public ToolRiskLevel getRiskLevel() {
+        return riskLevel;
+    }
+
+    public ExecutionStatus getExecutionStatus() {
+        return executionStatus;
     }
 }

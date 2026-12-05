@@ -22,17 +22,31 @@ public class AiAgentHarness {
     }
 
     /**
-     * 执行一轮用户输入对应的模型交互（含最多 MAX_TOOL_ROUNDS 次只读工具自动调用与最终流式回复）。
+     * 执行一轮用户输入对应的模型交互（兼容旧版 boolean 开关重载）。
      */
     public void runTurn(
             AiConfig aiConfig,
             AiDiagnosisSession session,
             boolean toolsEnabled,
             OpenAiChatStreamClient.StreamHandle handle) throws IOException {
+        runTurn(aiConfig, session,
+                toolsEnabled ? AiToolMode.READ_ONLY : AiToolMode.DISABLED,
+                handle);
+    }
+
+    /**
+     * 执行一轮用户输入对应的模型交互（含最多 MAX_TOOL_ROUNDS 次工具调用与中高危指令人工审批挂起）。
+     */
+    public void runTurn(
+            AiConfig aiConfig,
+            final AiDiagnosisSession session,
+            AiToolMode toolMode,
+            OpenAiChatStreamClient.StreamHandle handle) throws IOException {
         if (session == null) {
             return;
         }
-        OpenAiChatStreamClient.StreamHandle effectiveHandle = handle == null
+        final AiToolMode effectiveMode = toolMode == null ? AiToolMode.READ_ONLY : toolMode;
+        final OpenAiChatStreamClient.StreamHandle effectiveHandle = handle == null
                 ? new OpenAiChatStreamClient.StreamHandle() : handle;
 
         for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
@@ -41,8 +55,10 @@ public class AiAgentHarness {
                 return;
             }
 
-            final boolean allowToolsThisRound = toolsEnabled && toolHarness != null && round < MAX_TOOL_ROUNDS;
-            final String toolsJson = allowToolsThisRound ? toolHarness.buildToolsSchemaJson() : null;
+            final boolean allowToolsThisRound = effectiveMode.isToolsEnabled()
+                    && toolHarness != null
+                    && round < MAX_TOOL_ROUNDS;
+            final String toolsJson = allowToolsThisRound ? toolHarness.buildToolsSchemaJson(effectiveMode) : null;
             final OpenAiChatStreamClient.ToolCallAccumulator accumulator =
                     new OpenAiChatStreamClient.ToolCallAccumulator();
             final boolean[] streamCompletedNormally = new boolean[]{false};
@@ -80,21 +96,55 @@ public class AiAgentHarness {
 
             List<AiToolCall> toolCalls = accumulator.build();
             if (toolCalls.isEmpty() || !allowToolsThisRound) {
-                if (streamCompletedNormally[0] || session.snapshot().getStatus() == AiDiagnosisSession.Status.STREAMING) {
+                if (streamCompletedNormally[0]
+                        || session.snapshot().getStatus() == AiDiagnosisSession.Status.STREAMING) {
                     session.markCompleted();
                 }
                 return;
             }
 
             session.commitAssistantToolCalls(toolCalls);
+            LocalReadOnlyToolHarness.ToolApprovalCallback approvalCallback =
+                    new LocalReadOnlyToolHarness.ToolApprovalCallback() {
+                        @Override
+                        public ToolApprovalDecision requestApproval(final PendingToolApproval approval) {
+                            if (effectiveHandle.isCancelled()) {
+                                approval.cancel();
+                                return ToolApprovalDecision.CANCELLED;
+                            }
+                            session.beginToolApproval(approval);
+                            effectiveHandle.bindCancelHook(new Runnable() {
+                                @Override
+                                public void run() {
+                                    approval.cancel();
+                                }
+                            });
+                            try {
+                                return approval.awaitDecision();
+                            } finally {
+                                effectiveHandle.clearCancelHook();
+                                session.finishToolApproval(approval, "正在执行已确认的运维指令");
+                            }
+                        }
+                    };
+
             for (int i = 0; i < toolCalls.size(); i++) {
                 if (effectiveHandle.isCancelled()) {
                     session.markCancelled();
                     return;
                 }
                 AiToolCall tc = toolCalls.get(i);
-                session.updateStatusMessage("正在执行只读工具: " + tc.getName());
-                AiToolExecutionResult result = toolHarness.execute(tc);
+                String actionHint = "run_ops_cmd".equals(tc.getName())
+                        ? "正在校验运维指令安全策略"
+                        : "正在执行只读工具: " + tc.getName();
+                session.updateStatusMessage(actionHint);
+                AiToolExecutionResult result = toolHarness.execute(
+                        tc, effectiveMode, session.getSequenceNo(), approvalCallback, effectiveHandle);
+                if (effectiveHandle.isCancelled()
+                        || result.getExecutionStatus() == AiToolExecutionResult.ExecutionStatus.CANCELLED) {
+                    session.markCancelled();
+                    return;
+                }
                 session.appendToolResult(result);
             }
             session.updateStatusMessage("已获取工具输出，AI 继续分析中");
