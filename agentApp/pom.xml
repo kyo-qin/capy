@@ -4,13 +4,13 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>com.systool</groupId>
+    <groupId>com.capy</groupId>
     <artifactId>agent-app</artifactId>
     <version>1.0.0</version>
     <packaging>jar</packaging>
 
-    <name>SysTool 调试模拟目标 JVM</name>
-    <description>用于本地调试 SysTool 的独立零依赖模拟 Java 8 后台应用</description>
+    <name>Capy 调试模拟目标 JVM</name>
+    <description>用于本地调试 Capy 的独立零依赖模拟 Java 8 后台应用</description>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -39,7 +39,7 @@
                 <configuration>
                     <archive>
                         <manifest>
-                            <mainClass>com.systool.agentapp.AgentAppMain</mainClass>
+                            <mainClass>com.capy.agentapp.AgentAppMain</mainClass>
                         </manifest>
                     </archive>
                 </configuration>

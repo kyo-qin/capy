@@ -2,8 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PID_FILE="$SCRIPT_DIR/systool.pid"
-JAR_FILE="$SCRIPT_DIR/target/systool.jar"
+PID_FILE="$SCRIPT_DIR/capy.pid"
+JAR_FILE="$SCRIPT_DIR/target/capy.jar"
 
 TARGET_PIDS=()
 
@@ -20,11 +20,11 @@ if [[ -f "$PID_FILE" ]]; then
   fi
 fi
 
-# 兜底按 JAR 绝对路径或相对启动命令查找正在运行的 systool.jar 进程
+# 兜底按 JAR 绝对路径或相对启动命令查找正在运行的 capy.jar 进程
 if [[ ${#TARGET_PIDS[@]} -eq 0 ]] && command -v pgrep >/dev/null 2>&1; then
   MATCHED="$(pgrep -f "$JAR_FILE" || true)"
   if [[ -z "$MATCHED" ]]; then
-    MATCHED="$(pgrep -f "target/systool.jar" || true)"
+    MATCHED="$(pgrep -f "target/capy.jar" || true)"
   fi
   for mp in $MATCHED; do
     TARGET_PIDS+=("$mp")
@@ -33,11 +33,11 @@ fi
 
 if [[ ${#TARGET_PIDS[@]} -eq 0 ]]; then
   rm -f "$PID_FILE"
-  echo "SysTool 当前未运行。"
+  echo "Capy 当前未运行。"
   exit 0
 fi
 
-echo "正在停止 SysTool (PID: ${TARGET_PIDS[*]})..."
+echo "正在停止 Capy (PID: ${TARGET_PIDS[*]})..."
 for p in "${TARGET_PIDS[@]}"; do
   kill "$p" 2>/dev/null || true
 done
@@ -53,7 +53,7 @@ for _ in {1..10}; do
   done
   if [[ "$STILL_ALIVE" == "false" ]]; then
     rm -f "$PID_FILE"
-    echo "SysTool 已停止。"
+    echo "Capy 已停止。"
     exit 0
   fi
   sleep 0.5
@@ -65,4 +65,4 @@ for p in "${TARGET_PIDS[@]}"; do
 done
 sleep 0.2
 rm -f "$PID_FILE"
-echo "SysTool 已强制停止。"
+echo "Capy 已强制停止。"

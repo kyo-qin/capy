@@ -1,9 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 72" width="360" height="72" role="img" aria-label="SYSTOOL">
-  <g transform="translate(12, 8)">
-    <path d="M28 6 L50 42 L39 42 L28 24 L17 42 L6 42 Z" fill="#0F766E"/>
-    <rect x="6" y="48" width="44" height="7" rx="3.5" fill="#111827"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 72" width="280" height="72" role="img" aria-label="CAPY">
+  <!-- 卡皮巴拉（水豚）侧脸几何剪影 + 头顶小橘子（浅色背景版） -->
+  <g transform="translate(8, 6)">
+    <!-- 头顶小橘子与绿叶 -->
+    <circle cx="30" cy="11" r="6.5" fill="#D97706"/>
+    <path d="M30 4.5 C32 1.5, 36.5 1.5, 38 4 C35.5 6, 32 6, 30 4.5 Z" fill="#0F766E"/>
+    <!-- 小立耳 -->
+    <path d="M18 22 C16 14, 23 13, 25 19 Z" fill="#0F766E"/>
+    <!-- 卡皮巴拉圆润方头轮廓 -->
+    <path d="M10 46 C10 27, 17 18, 32 18 L43 18 C52 18, 56 23, 56 32 C56 41, 50 47, 40 47 L28 47 L28 57 L10 57 Z" fill="#0F766E"/>
+    <!-- 淡定横线眼与鼻吻细节 -->
+    <rect x="27" y="27" width="8" height="2.6" rx="1.3" fill="#F8FAFC"/>
+    <circle cx="50" cy="27.5" r="2.2" fill="#F8FAFC"/>
+    <path d="M47 36 Q51 39 54 36" fill="none" stroke="#F8FAFC" stroke-width="2.2" stroke-linecap="round"/>
   </g>
-  <text x="84" y="47" fill="#111827"
+  <text x="82" y="48" fill="#111827"
         font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
-        font-size="34" font-weight="700" letter-spacing="8">SYSTOOL</text>
+        font-size="36" font-weight="800" letter-spacing="8">CAPY</text>
 </svg>

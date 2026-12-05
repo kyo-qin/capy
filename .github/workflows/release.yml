@@ -49,15 +49,15 @@ jobs:
           cache: maven
 
       - name: 编译、测试并打包单文件 JAR
-        run: mvn -B clean package -Dsystool.version="${{ steps.meta.outputs.version }}"
+        run: mvn -B clean package -Dcapy.version="${{ steps.meta.outputs.version }}"
 
       - name: 校验可执行 JAR 并生成 SHA256SUMS.txt
         shell: bash
         run: |
-          java -jar target/systool.jar --version
+          java -jar target/capy.jar --version
           mkdir -p release-assets
-          cp target/systool.jar release-assets/systool.jar
-          (cd release-assets && sha256sum systool.jar > SHA256SUMS.txt)
+          cp target/capy.jar release-assets/capy.jar
+          (cd release-assets && sha256sum capy.jar > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
       - name: 创建或更新 GitHub Release
@@ -68,11 +68,11 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           IS_PRERELEASE="${{ steps.meta.outputs.prerelease }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/systool.jar release-assets/SHA256SUMS.txt --clobber
+            gh release upload "$TAG" release-assets/capy.jar release-assets/SHA256SUMS.txt --clobber
           else
-            FLAGS=(--title "SysTool ${TAG}" --generate-notes)
+            FLAGS=(--title "Capy ${TAG}" --generate-notes)
             if [[ "$IS_PRERELEASE" == "true" ]]; then
               FLAGS+=(--prerelease)
             fi
-            gh release create "$TAG" release-assets/systool.jar release-assets/SHA256SUMS.txt "${FLAGS[@]}"
+            gh release create "$TAG" release-assets/capy.jar release-assets/SHA256SUMS.txt "${FLAGS[@]}"
           fi

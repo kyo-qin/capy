@@ -4,13 +4,13 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>com.systool</groupId>
-    <artifactId>systool</artifactId>
+    <groupId>com.capy</groupId>
+    <artifactId>capy</artifactId>
     <version>0.1.0-preview.2</version>
     <packaging>jar</packaging>
 
-    <name>SysTool JVM 诊断 TUI 工具</name>
-    <description>跨平台 Java 8 零侵入本地 JVM 诊断与问题排查 TUI 工具</description>
+    <name>Capy — 终端 AIOps 与 Shell AI Harness</name>
+    <description>轻量级黑屏终端 AIOps 与 Shell AI Harness 工具（内置零侵入 Java 8 本地 JVM 诊断）</description>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -18,7 +18,7 @@
         <maven.compiler.target>1.8</maven.compiler.target>
         <lanterna.version>3.1.2</lanterna.version>
         <junit.version>4.13.2</junit.version>
-        <systool.version>${project.version}</systool.version>
+        <capy.version>${project.version}</capy.version>
     </properties>
 
     <dependencies>
@@ -36,7 +36,7 @@
     </dependencies>
 
     <build>
-        <finalName>systool</finalName>
+        <finalName>capy</finalName>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -56,10 +56,10 @@
                 <configuration>
                     <archive>
                         <manifest>
-                            <mainClass>com.systool.Main</mainClass>
+                            <mainClass>com.capy.Main</mainClass>
                         </manifest>
                         <manifestEntries>
-                            <Implementation-Version>${systool.version}</Implementation-Version>
+                            <Implementation-Version>${capy.version}</Implementation-Version>
                         </manifestEntries>
                     </archive>
                 </configuration>
@@ -85,14 +85,14 @@
                             <goal>shade</goal>
                         </goals>
                         <configuration>
-                            <outputFile>${project.build.directory}/systool.jar</outputFile>
+                            <outputFile>${project.build.directory}/capy.jar</outputFile>
                             <shadedArtifactAttached>false</shadedArtifactAttached>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
-                                    <mainClass>com.systool.Main</mainClass>
+                                    <mainClass>com.capy.Main</mainClass>
                                     <manifestEntries>
-                                        <Implementation-Version>${systool.version}</Implementation-Version>
+                                        <Implementation-Version>${capy.version}</Implementation-Version>
                                     </manifestEntries>
                                 </transformer>
                             </transformers>

@@ -2,21 +2,21 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/logo-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./docs/logo-light.svg" />
-    <img alt="SYSTOOL" src="./docs/logo-light.svg" width="320" />
+    <img alt="CAPY" src="./docs/logo-light.svg" width="280" />
   </picture>
 
   <p>
-    <strong>Sys</strong>tem &amp; JVM <strong>Tool</strong>kit — 跨平台 Java 8 零侵入本地 JVM 诊断与排障终端工具
+    <strong>Capy</strong> — 终端 AIOps 与 Shell AI Harness
   </p>
 
-  <h3>一款集 10 维终端诊断、离线巡检与流式 AI 助手于一体的单 JAR 工具箱</h3>
+  <h3>生产告警别慌，让 Capy 冷静接管终端。</h3>
 
   <p>
     <a href="./README.md">English</a> ·
     <a href="#运行截图">运行截图</a> ·
     <a href="#核心特性">核心特性</a> ·
     <a href="#快速开始">快速开始</a> ·
-    <a href="#ai-流式诊断与只读工具-harness">AI 诊断与工具</a> ·
+    <a href="#aiops-与-shell-ai-harness">AI Harness</a> ·
     <a href="#常用-tui-快捷键">快捷键</a> ·
     <a href="#本地调试靶机-agentapp">调试靶机</a>
   </p>
@@ -25,14 +25,14 @@
     <img alt="Java 8+" src="https://img.shields.io/badge/Java-8%2B-orange?style=flat-square" />
     <img alt="Platform" src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS-blue?style=flat-square" />
     <img alt="Single JAR" src="https://img.shields.io/badge/Single%20JAR-%3C%201MB-0F766E?style=flat-square" />
-    <img alt="AI Streaming" src="https://img.shields.io/badge/AI-OpenAI%20%2F%20DeepSeek-6366F1?style=flat-square" />
-    <img alt="Read-Only Harness" src="https://img.shields.io/badge/Security-Read--Only%20Harness-16A34A?style=flat-square" />
+    <img alt="AIOps & Shell AI" src="https://img.shields.io/badge/AIOps-Shell%20AI%20Harness-6366F1?style=flat-square" />
+    <img alt="Tool Guardrails" src="https://img.shields.io/badge/Security-Read--Only%20Harness-16A34A?style=flat-square" />
   </p>
 </div>
 
 ---
 
-**SysTool** 是一款面向 Linux 与 macOS 的纯终端（TUI）Java 8 本地 JVM 诊断与问题排查工具，打包后仅单文件约 `984 KB`，同时支持无头 CLI 一键巡检、单文件离线 HTML 报告导出，以及兼容 OpenAI Chat Completions 协议的流式 AI 辅助诊断与只读安全工具 Harness。
+**Capy** 是一款轻量级黑屏终端 **AIOps 与 Shell AI Harness** 工具（面向 Linux 与 macOS，单文件可执行 JAR 小于 `1 MB`）——现已内置零侵入 Java 8 本地 JVM 全维诊断、离线 HTML 报告导出以及兼容 OpenAI 协议的流式 AI 与安全只读工具护栏，持续演进为面向生产环境的终端 AI 运维工作台。
 
 ## 运行截图
 
@@ -48,11 +48,11 @@
 
 ![AI 流式辅助诊断](./docs/screenshots/ai-diagnosis.jpg)
 
-### AI 多轮对话与只读工具 Harness（按 `C`）
+### AI 多轮对话与工具 Harness（按 `C`）
 
-支持在终端内直接发起多轮咨询，按需自主调用只读白名单工具（如 `list_java_processes`）核实真实进程与宿主机状态。
+支持在终端内直接发起多轮咨询、开启新会话并随时从历史列表切回旧对话继续追问，同时按需自主调用白名单工具（如 `list_java_processes`）核实真实进程与宿主机状态。
 
-![AI 多轮对话与只读工具 Harness](./docs/screenshots/ai-chat.jpg)
+![AI 多轮对话与工具 Harness](./docs/screenshots/ai-chat.jpg)
 
 ## 核心特性
 
@@ -69,13 +69,13 @@
   - `[0] 容量调优`：结合宿主机内存 / CPU / VM 混部数量评估启动参数并给出推荐配置
 - **无头巡检与离线报告**：支持 `--inspect`、`--inspect-all`、`--tune` 直接命令行输出并导出单文件离线 HTML 报告（内嵌 SVG 趋势图）。
 
-## AI 流式诊断与只读工具 Harness
+## AIOps 与 Shell AI Harness
 
 无需引入任何重型 AI 框架依赖，基于标准 `HttpURLConnection` 实现原生流式 SSE 与 OpenAI Function Calling 循环：
 
 - **应用 AI 诊断（按 `I`）**：自动收集除堆直方图外的全量运行态信息（进程/系统资源、风险体检、JStack 与线程池、锁竞争、CPU 热点、多帧对比、GC、网络、容量调优），流式输出诊断结论，并支持携带完整诊断上下文多轮追问。
-- **黑屏多轮咨询（按 `C`）**：无需锁定任何 Java 进程即可在黑屏终端内直接调用公网或内网 OpenAI 兼容服务进行多轮咨询；切页不丢失历史，支持导出为 Markdown（按 `w`）。
-- **严格只读安全工具 Harness**：在多轮对话与追问中允许模型自主调用 4 类只读工具核实真实机器状态（按 **`t`** 或 **`Ctrl+T`** 一键开关）：
+- **黑屏多会话咨询（按 `C`）**：无需锁定任何 Java 进程即可在黑屏终端内直接调用公网或内网 OpenAI 兼容服务进行多轮咨询；支持随时按 `n` / `Ctrl+N` 开启新会话，按 `h` / `Ctrl+L` 打开内存历史会话列表并切回任意对话继续追问（也可用 `[` / `]` 快速切换），按 `w` 导出为 Markdown。
+- **受控安全工具 Harness**：在多轮对话与追问中允许模型自主调用 4 类只读工具核实真实机器状态（按 **`t`** 或 **`Ctrl+T`** 一键开关）：
   - `list_java_processes`：列出本机全部 Java 进程及资源占用
   - `get_host_resources`：采集宿主机内存、Swap、CPU 核数与负载
   - `inspect_jvm_process`：对指定 PID 执行非堆综合排查
@@ -94,19 +94,19 @@
 mvn clean package
 ```
 
-构建完成后生成可执行单文件：`target/systool.jar`。
+构建完成后生成可执行单文件：`target/capy.jar`。
 
 ### 2. 配置 AI 接口（默认对接 DeepSeek 公网地址）
 
 在项目根目录创建 `.env.local`（已被 `.gitignore` 忽略，不会提交到仓库）：
 
 ```bash
-SYSTOOL_AI_URL="https://api.deepseek.com/v1/chat/completions"
-SYSTOOL_AI_KEY="sk-your-api-key"
-SYSTOOL_AI_MODEL="deepseek-chat"
+CAPY_AI_URL="https://api.deepseek.com/v1/chat/completions"
+CAPY_AI_KEY="sk-your-api-key"
+CAPY_AI_MODEL="deepseek-chat"
 ```
 
-内网环境可将 `SYSTOOL_AI_URL` 修改为内网 OpenAI Chat Completions 兼容地址（支持根域名、`/v1` 或完整 `/v1/chat/completions`）；也支持环境变量或命令行参数 `--ai-url` / `--ai-key` / `--ai-model` 覆盖。
+内网环境可将 `CAPY_AI_URL` 修改为内网 OpenAI Chat Completions 兼容地址（支持根域名、`/v1` 或完整 `/v1/chat/completions`）；向下兼容旧版 `SYSTOOL_AI_*` 环境变量，也支持命令行参数 `--ai-url` / `--ai-key` / `--ai-model` 覆盖。
 
 ### 3. 启动与停止
 
@@ -121,9 +121,9 @@ SYSTOOL_AI_MODEL="deepseek-chat"
 常用无头命令行示例：
 
 ```bash
-java -jar target/systool.jar --inspect <PID>
-java -jar target/systool.jar --inspect-all
-java -jar target/systool.jar --tune
+java -jar target/capy.jar --inspect <PID>
+java -jar target/capy.jar --inspect-all
+java -jar target/capy.jar --tune
 ```
 
 ## 常用 TUI 快捷键
@@ -136,12 +136,14 @@ java -jar target/systool.jar --tune
 | `Enter` | `[1]`/`[0]` 锁定或取消锁定目标；AI 弹窗浏览态切入输入 |
 | `I`（大写） | 对选中/锁定应用执行 AI 流式辅助诊断（排除堆直方图） |
 | `C`（大写） | 打开独立的 AI 多轮对话窗口（黑屏内网自由咨询） |
+| `n` / `Ctrl+N` | 在 AI 对话内开启新会话（原会话保留在内存历史中） |
+| `h` / `Ctrl+L` 或 `[`/`]` | 打开历史会话列表切回旧对话，或快速前后切换会话 |
 | `t` / `Ctrl+T` | 在 AI 弹窗内一键开关只读系统/JVM 工具能力 |
 | `r` / `e` / `?` / `q` | 刷新当前视图 / 导出 HTML / 查看帮助 / 退出 |
 
 ## 本地调试靶机 (agentApp)
 
-仓库内置独立的零依赖 Java 8 模拟目标应用 `agentApp/`（模拟线程池波动、可控 CPU 热点、轻度锁竞争/可选死锁、Minor GC 与本地回环连接），便于开箱调试 SysTool：
+仓库内置独立的零依赖 Java 8 模拟目标应用 `agentApp/`（模拟线程池波动、可控 CPU 热点、轻度锁竞争/可选死锁、Minor GC 与本地回环连接），便于开箱调试 Capy：
 
 ```bash
 # 启动后台模拟 JVM（默认监听 127.0.0.1:18080）

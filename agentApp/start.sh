@@ -66,7 +66,7 @@ JAVA_CMD=(
   -XX:+PrintGCDetails
   -XX:+PrintGCDateStamps
   "-Xloggc:$GC_LOG"
-  -Dsystool.mock=true
+  -Dcapy.mock=true
 )
 
 if [[ -n "${JAVA_OPTS:-}" ]]; then

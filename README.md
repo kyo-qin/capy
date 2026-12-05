@@ -2,21 +2,21 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/logo-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./docs/logo-light.svg" />
-    <img alt="SYSTOOL" src="./docs/logo-light.svg" width="320" />
+    <img alt="CAPY" src="./docs/logo-light.svg" width="280" />
   </picture>
 
   <p>
-    <strong>Sys</strong>tem &amp; JVM <strong>Tool</strong>kit — Zero-Intrusion Java 8 Local JVM Diagnostics TUI
+    <strong>Capy</strong> — Terminal AIOps &amp; Shell AI Harness
   </p>
 
-  <h3>A single-JAR terminal toolkit combining 10 diagnostic views, offline inspection, and a streaming AI harness.</h3>
+  <h3>Stay calm when production burns.</h3>
 
   <p>
     <a href="./README_zh.md">简体中文</a> ·
     <a href="#screenshots">Screenshots</a> ·
     <a href="#features">Features</a> ·
     <a href="#quick-start">Quick Start</a> ·
-    <a href="#ai-diagnostics--read-only-harness">AI Harness</a> ·
+    <a href="#aiops--shell-ai-harness">AI Harness</a> ·
     <a href="#keybindings">Keybindings</a> ·
     <a href="#local-demo-target-agentapp">Demo Target</a>
   </p>
@@ -25,14 +25,14 @@
     <img alt="Java 8+" src="https://img.shields.io/badge/Java-8%2B-orange?style=flat-square" />
     <img alt="Platform" src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS-blue?style=flat-square" />
     <img alt="Single JAR" src="https://img.shields.io/badge/Single%20JAR-%3C%201MB-0F766E?style=flat-square" />
-    <img alt="AI Streaming" src="https://img.shields.io/badge/AI-OpenAI%20%2F%20DeepSeek-6366F1?style=flat-square" />
-    <img alt="Read-Only Harness" src="https://img.shields.io/badge/Security-Read--Only%20Harness-16A34A?style=flat-square" />
+    <img alt="AIOps & Shell AI" src="https://img.shields.io/badge/AIOps-Shell%20AI%20Harness-6366F1?style=flat-square" />
+    <img alt="Tool Guardrails" src="https://img.shields.io/badge/Security-Read--Only%20Harness-16A34A?style=flat-square" />
   </p>
 </div>
 
 ---
 
-**SysTool** is a cross-platform Java 8 terminal UI (TUI) and CLI diagnostic toolkit for local JVM troubleshooting on Linux and macOS. Packaged into a single executable JAR under `1 MB`, it requires zero agent injection and includes OpenAI Chat Completions streaming AI diagnostics plus a strict read-only tool harness.
+**Capy** is a lightweight terminal **AIOps & Shell AI Harness** for Linux and macOS. Packaged into a single executable JAR under `1 MB`, it comes out of the box with zero-intrusion Java 8 local JVM diagnostics across 10 views, offline HTML reporting, streaming OpenAI-compatible AI diagnostics, and a guarded tool harness—evolving steadily toward a full production terminal AI operations workbench.
 
 ## Screenshots
 
@@ -48,11 +48,11 @@ Collects non-heap runtime snapshots across process, threads, locks, GC, network,
 
 ![Streaming AI Diagnostics](./docs/screenshots/ai-diagnosis.jpg)
 
-### Multi-Turn AI Chat & Read-Only Tool Harness (`C`)
+### Multi-Turn AI Chat & Tool Harness (`C`)
 
-Terminal-native multi-turn chat that invokes allowlisted read-only tools (such as `list_java_processes`) on demand to verify live host and JVM state.
+Terminal-native multi-turn chat supporting multiple concurrent conversations (with instant session creation and history switching) that invokes allowlisted tools (such as `list_java_processes`) on demand to verify live host and JVM state.
 
-![Multi-Turn AI Chat & Read-Only Tool Harness](./docs/screenshots/ai-chat.jpg)
+![Multi-Turn AI Chat & Tool Harness](./docs/screenshots/ai-chat.jpg)
 
 ## Features
 
@@ -69,13 +69,13 @@ Terminal-native multi-turn chat that invokes allowlisted read-only tools (such a
   - `[0] Capacity Tuning`: Evaluates host memory/CPU headroom across co-located JVMs and suggests tuned flags.
 - **Headless CLI & Offline HTML Reports**: Run `--inspect`, `--inspect-all`, or `--tune` to print summaries and export self-contained HTML reports with inline SVG charts.
 
-## AI Diagnostics & Read-Only Harness
+## AIOps & Shell AI Harness
 
 Built in pure Java 8 over standard `HttpURLConnection` with zero extra framework dependencies, supporting SSE streaming and OpenAI Function Calling:
 
 - **Target AI Diagnosis (`I`)**: Automatically collects all non-heap runtime data (process/OS health, risk check, JStack & pools, locks, hot threads, stack diff, GC, network, and VM tuning) for streaming diagnosis, and supports multi-turn follow-up questions with full context retained.
-- **Standalone Multi-Turn Chat (`C`)**: Open a persistent terminal chat modal anytime without locking a JVM—ideal for air-gapped or intranet terminals connected to internal OpenAI-compatible endpoints. Export transcripts to Markdown with `w`.
-- **Strict Read-Only Tool Harness**: Lets the model inspect live host/JVM state via 4 built-in read-only tools (toggle anytime with **`t`** or **`Ctrl+T`**):
+- **Multi-Session Terminal AI Chat (`C`)**: Open a persistent terminal chat modal anytime without locking a JVM—ideal for air-gapped or intranet terminals connected to internal OpenAI-compatible endpoints. Start new conversations (`Ctrl+N` / `n`), browse & switch back to in-memory history (`Ctrl+L` / `h` or `[`/`]`), and export transcripts to Markdown (`w`).
+- **Guarded Tool Harness**: Lets the model inspect live host/JVM state via 4 built-in read-only tools (toggle anytime with **`t`** or **`Ctrl+T`**):
   - `list_java_processes`: Lists running local JVMs and resource usage.
   - `get_host_resources`: Reads effective/available memory, Swap, CPU cores, and 1m load average.
   - `inspect_jvm_process`: Runs non-heap multi-dimensional inspection for a given PID.
@@ -94,19 +94,19 @@ Built in pure Java 8 over standard `HttpURLConnection` with zero extra framework
 mvn clean package
 ```
 
-This produces the self-contained executable JAR at `target/systool.jar`.
+This produces the self-contained executable JAR at `target/capy.jar`.
 
 ### 2. Configure AI Endpoint (Optional, defaults to DeepSeek)
 
 Create `.env.local` in the repository root (ignored by `.gitignore`):
 
 ```bash
-SYSTOOL_AI_URL="https://api.deepseek.com/v1/chat/completions"
-SYSTOOL_AI_KEY="sk-your-api-key"
-SYSTOOL_AI_MODEL="deepseek-chat"
+CAPY_AI_URL="https://api.deepseek.com/v1/chat/completions"
+CAPY_AI_KEY="sk-your-api-key"
+CAPY_AI_MODEL="deepseek-chat"
 ```
 
-For intranet deployments, point `SYSTOOL_AI_URL` to your internal OpenAI Chat Completions endpoint (supports base URLs, `/v1`, or full `/v1/chat/completions`). Values can also be overridden via environment variables or `--ai-url` / `--ai-key` / `--ai-model`.
+For intranet deployments, point `CAPY_AI_URL` to your internal OpenAI Chat Completions endpoint (supports base URLs, `/v1`, or full `/v1/chat/completions`). Existing `SYSTOOL_AI_*` variables remain backward-compatible, and values can also be overridden via environment variables or `--ai-url` / `--ai-key` / `--ai-model`.
 
 ### 3. Start & Stop
 
@@ -121,9 +121,9 @@ For intranet deployments, point `SYSTOOL_AI_URL` to your internal OpenAI Chat Co
 Headless CLI examples:
 
 ```bash
-java -jar target/systool.jar --inspect <PID>
-java -jar target/systool.jar --inspect-all
-java -jar target/systool.jar --tune
+java -jar target/capy.jar --inspect <PID>
+java -jar target/capy.jar --inspect-all
+java -jar target/capy.jar --tune
 ```
 
 ## Keybindings
@@ -136,12 +136,14 @@ java -jar target/systool.jar --tune
 | `Enter` | Lock/unlock target process in `[1]`/`[0]`; enter input mode in AI browse view |
 | `I` (uppercase) | Run streaming AI diagnosis (non-heap data) for the target JVM |
 | `C` (uppercase) | Open standalone multi-turn AI chat modal |
-| `t` / `Ctrl+T` | Toggle read-only tool harness inside AI modals |
+| `n` / `Ctrl+N` | Start a new conversation inside AI chat (keeps history in memory) |
+| `h` / `Ctrl+L` or `[`/`]` | Open conversation history list or cycle between chat sessions |
+| `t` / `Ctrl+T` | Toggle tool harness inside AI modals |
 | `r` / `e` / `?` / `q` | Refresh / Export HTML / Help / Quit |
 
 ## Local Demo Target (agentApp)
 
-A standalone zero-dependency Java 8 mock application is included under `agentApp/` (simulating thread pool activity, controlled CPU hotspots, mild lock contention / optional deadlock, Minor GC, and loopback connections) for testing SysTool locally:
+A standalone zero-dependency Java 8 mock application is included under `agentApp/` (simulating thread pool activity, controlled CPU hotspots, mild lock contention / optional deadlock, Minor GC, and loopback connections) for testing Capy locally:
 
 ```bash
 # Start background mock JVM (listens on 127.0.0.1:18080 by default)
