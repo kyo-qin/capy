@@ -6,7 +6,7 @@
 
     <groupId>com.capy</groupId>
     <artifactId>capy</artifactId>
-    <version>0.1.0-preview.2</version>
+    <version>0.1.0-preview.3</version>
     <packaging>jar</packaging>
 
     <name>Capy — 终端 AIOps 与 Shell AI Harness</name>

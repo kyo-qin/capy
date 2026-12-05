@@ -21,7 +21,7 @@ import java.util.List;
  */
 public final class Main {
 
-    private static final String DEFAULT_VERSION = "0.1.0-preview.2";
+    private static final String DEFAULT_VERSION = "0.1.0-preview.3";
     private static final String VERSION = resolveVersion();
 
     private Main() {
