@@ -5,6 +5,20 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PID_FILE="$SCRIPT_DIR/agent-app.pid"
 JAR_FILE="$SCRIPT_DIR/target/agent-app.jar"
+LOAD_PID_FILE="$SCRIPT_DIR/http-load.pid"
+LOAD_SCRIPT="$SCRIPT_DIR/http-load.sh"
+
+if [[ -f "$LOAD_PID_FILE" ]]; then
+  LOAD_PID="$(tr -d '[:space:]' < "$LOAD_PID_FILE")"
+  if [[ "$LOAD_PID" =~ ^[1-9][0-9]*$ ]]; then
+    LOAD_COMMAND="$(ps -p "$LOAD_PID" -o command= 2>/dev/null || true)"
+    if [[ "$LOAD_COMMAND" == "bash $LOAD_SCRIPT "* ]]; then
+      kill "$LOAD_PID" 2>/dev/null || true
+      echo "已停止 HTTP 请求循环（PID=${LOAD_PID}）。"
+    fi
+  fi
+  rm -f "$LOAD_PID_FILE"
+fi
 
 TARGET_PID=""
 

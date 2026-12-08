@@ -24,7 +24,6 @@
   <p>
     <img alt="Java 8+" src="https://img.shields.io/badge/Java-8%2B-orange?style=flat-square" />
     <img alt="Platform" src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS-blue?style=flat-square" />
-    <img alt="Single JAR" src="https://img.shields.io/badge/Single%20JAR-%3C%201MB-0F766E?style=flat-square" />
     <img alt="AIOps & Shell AI" src="https://img.shields.io/badge/AIOps-Shell%20AI%20Harness-6366F1?style=flat-square" />
     <img alt="Tool Guardrails" src="https://img.shields.io/badge/Security-Read--Only%20Harness-16A34A?style=flat-square" />
   </p>
@@ -32,7 +31,7 @@
 
 ---
 
-**Capy** 是一款轻量级黑屏终端 **AIOps 与 Shell AI Harness** 工具（面向 Linux 与 macOS，单文件可执行 JAR 小于 `1 MB`）——现已内置零侵入 Java 8 本地 JVM 全维诊断、离线 HTML 报告导出以及兼容 OpenAI 协议的流式 AI 与安全只读工具护栏，持续演进为面向生产环境的终端 AI 运维工作台。
+**Capy** 是一款面向 Linux 与 macOS 的轻量级终端 **AIOps 与 Shell AI Harness**，提供零侵入 Java 8 本地 JVM 诊断、离线 HTML 报告导出、兼容 OpenAI 协议的流式 AI 以及受控运维工具。
 
 ## 运行截图
 
@@ -89,7 +88,7 @@
 ## 环境要求
 
 - **JDK 8+**（用于编译及调用本地 `jps` / `jstat` / `jstack` / `jmap`）
-- **Maven 3.x**（构建可执行 JAR）
+- **Maven 3.x**（仅构建可执行 JAR 时需要）
 
 ## 快速开始
 
@@ -116,12 +115,14 @@ CAPY_AI_MODEL="deepseek-chat"
 ### 3. 启动与停止
 
 ```bash
-# 启动 TUI（首次未构建会自动打包；加 --build 强制重编译）
+# 启动 TUI
 ./start.sh
 
 # 在另一个终端优雅停止
 ./stop.sh
 ```
+
+部署时将 `start.sh`、`stop.sh` 和构建好的 `target/capy.jar` 按相同目录结构复制到目标机器。启动时无需源码和 Maven。
 
 常用无头命令行示例：
 
@@ -130,6 +131,39 @@ java -jar target/capy.jar --inspect <PID>
 java -jar target/capy.jar --inspect-all
 java -jar target/capy.jar --tune
 ```
+
+### 测试环境遥测采集
+
+将发布包中的 `opentelemetry-javaagent.jar` 与 `capy.jar` 放在同一目录。使用 Maven 打包时，这两个文件都在 `target/` 中。
+
+需要在报告里查看未覆盖区间的请求线程栈时，将 `capy-request-stack.jar` 也放在同一目录。Capy 生成的 JVM 参数会包含 `-Dotel.javaagent.extensions`。重启被测应用后，扩展会采样 JDK `HttpServer` 同步请求的处理线程，将样本随请求 Trace 导出。报告在瀑布图中标出落在未覆盖区间内的采样点。
+
+该扩展也会采集池指标。报告的「池级监控」显示 `ThreadPoolExecutor` 的大小、忙闲、线程状态、队列深度和队列峰值。HikariCP 需要启用 `registerMbeans`，Jedis 需要启用 Commons Pool2 的 JMX 监控。连接池指标包括当前连接数、上限、活跃和空闲连接数，以及等待连接的线程数和峰值。
+
+启动 TUI 后按大写 `O` 打开遥测采集，按 `Enter` 启动接收端。窗口按 P95 显示最近 60 秒采集到的 HTTP 接口 Top 10、样本数、P50 和 P99。按 `Tab` 查看 Agent 参数，按 `w` 将参数保存到采集目录的 `agent-args.txt`。按 `r` 生成快照报告，或按 `Enter` 停止采集并生成报告，文件均为采集目录下的 `analysis.html`。报告以同一时间刻度对比同接口的典型请求和最慢请求，标出子调用覆盖的时间与未覆盖区间。按 `Esc` 返回诊断台时采集继续运行。
+
+在遥测窗口按 `b` 启停 Web 查看。默认地址为 `http://127.0.0.1:8088`，启动 Capy 时可用 `--otlp-web-port` 修改端口。浏览器每 2 秒读取内存里的接口、JVM 和池指标。有新批次时，Capy 每 15 秒生成一份 HTML 快照。停止采集后，仍可在 Web 页面查看和下载最终报告。
+
+也可从命令行启动接收端：
+
+```bash
+java -jar target/capy.jar --otlp-receive --out ./reports
+```
+
+将 Capy 输出的 JVM 参数放在被测应用的 `-jar` 之前并重启应用。接收端默认监听 `127.0.0.1:4318`，可用 `--otlp-port` 改端口。Capy 和被测应用需共享回环网络，例如在同一台主机直接运行。接收的 Trace 和指标会保存到独立的 `otlp-*` 目录，格式为 OTLP Protobuf。
+
+使用项目自带的靶机验证时，`--with-agent` 加载 OpenTelemetry Agent 和 Capy 扩展，`--http-load` 持续访问 `/api/fast` 和 `/api/slow`：
+
+```bash
+./agentApp/start.sh --with-agent --http-load
+tail -f agentApp/logs/http-load.log
+# 验证结束后停止靶机和请求循环
+./agentApp/stop.sh
+```
+
+需要手动发请求时，只加 `--with-agent`。Agent 和扩展默认从 Capy 的 `target/` 目录读取，缺少文件时在项目根目录执行 `mvn package` 生成。如果 Capy 使用其他接收端口，启动时用 `CAPY_OTLP_ENDPOINT` 指定窗口里显示的地址。
+
+靶机启动时会初始化 H2 内存数据库。`/api/fast` 用一条 JOIN 查询订单总价，`/api/slow` 先查订单明细，再逐项查商品价格，共五条 SQL。两个接口返回相同的订单总价，并保留固定的模拟等待时间。报告在对应的数据库调用下显示采集到的 SQL，JDBC 参数保留为 `?`。
 
 ## 常用 TUI 快捷键
 

@@ -16,7 +16,8 @@ public class AppConfig {
         TUI,
         INSPECT,
         INSPECT_ALL,
-        TUNE
+        TUNE,
+        OTLP_RECEIVER
     }
 
     private final RunMode runMode;
@@ -31,6 +32,8 @@ public class AppConfig {
     private final int diffCount;
     private final long diffIntervalMs;
     private final AiConfig aiConfig;
+    private final int otlpPort;
+    private final int otlpWebPort;
 
     public AppConfig(
             RunMode runMode,
@@ -62,6 +65,43 @@ public class AppConfig {
             int diffCount,
             long diffIntervalMs,
             AiConfig aiConfig) {
+        this(runMode, initialPid, jdkHome, exportDir, maskSensitiveArgs, fullMode,
+                jstackFiles, manualPort, gcIntervalMs, diffCount, diffIntervalMs, aiConfig, 4318);
+    }
+
+    public AppConfig(
+            RunMode runMode,
+            Integer initialPid,
+            String jdkHome,
+            String exportDir,
+            boolean maskSensitiveArgs,
+            boolean fullMode,
+            List<String> jstackFiles,
+            Integer manualPort,
+            long gcIntervalMs,
+            int diffCount,
+            long diffIntervalMs,
+            AiConfig aiConfig,
+            int otlpPort) {
+        this(runMode, initialPid, jdkHome, exportDir, maskSensitiveArgs, fullMode,
+                jstackFiles, manualPort, gcIntervalMs, diffCount, diffIntervalMs, aiConfig, otlpPort, 8088);
+    }
+
+    public AppConfig(
+            RunMode runMode,
+            Integer initialPid,
+            String jdkHome,
+            String exportDir,
+            boolean maskSensitiveArgs,
+            boolean fullMode,
+            List<String> jstackFiles,
+            Integer manualPort,
+            long gcIntervalMs,
+            int diffCount,
+            long diffIntervalMs,
+            AiConfig aiConfig,
+            int otlpPort,
+            int otlpWebPort) {
         this.runMode = runMode == null ? RunMode.TUI : runMode;
         this.initialPid = initialPid;
         this.jdkHome = jdkHome;
@@ -76,6 +116,8 @@ public class AppConfig {
         this.diffCount = diffCount >= 2 ? diffCount : 3;
         this.diffIntervalMs = diffIntervalMs >= 200 ? diffIntervalMs : 2000L;
         this.aiConfig = aiConfig == null ? AiConfig.resolve(null, null, null) : aiConfig;
+        this.otlpPort = otlpPort;
+        this.otlpWebPort = otlpWebPort;
     }
 
     public static AppConfig defaults() {
@@ -139,5 +181,13 @@ public class AppConfig {
 
     public AiConfig getAiConfig() {
         return aiConfig;
+    }
+
+    public int getOtlpPort() {
+        return otlpPort;
+    }
+
+    public int getOtlpWebPort() {
+        return otlpWebPort;
     }
 }

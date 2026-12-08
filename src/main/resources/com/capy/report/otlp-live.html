@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Capy 遥测监控</title>
+  <style>
+    /* CAPY_REPORT_STYLE */
+    :root { --font-sans: "PingFang SC", "Microsoft YaHei", "Source Sans 3", sans-serif }
+    [hidden] { display: none !important }
+    .monitor-header { color: #eff8fa; background: #122e39; border-bottom: 3px solid #4fb4a9 }
+    .monitor-head { max-width: 76rem; margin: auto; padding: 1.6rem clamp(1rem, 4vw, 3rem) 0 }
+    .monitor-head h1 { margin: 0 0 1.35rem; color: inherit; font-size: clamp(1.65rem, 4vw, 2.4rem); letter-spacing: -.04em }
+    .monitor-nav { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem 1.3rem }
+    .monitor-nav button, .monitor-nav a { background: transparent; color: #bbd3da; font: inherit; padding: .6rem 0; border: 0;
+      border-bottom: 2px solid transparent; text-decoration: none; cursor: pointer }
+    .monitor-nav button[aria-pressed="true"] { color: #fff; border-bottom-color: #79d4c6 }
+    .monitor-nav button:focus-visible, .monitor-nav a:focus-visible { outline: 2px solid #79d4c6; outline-offset: 3px }
+    .monitor-nav a { margin-left: auto }
+    .monitor-panel { max-width: 76rem; margin: auto; padding: 1.25rem clamp(1rem, 4vw, 3rem) 3rem }
+    .monitor-panel .report-section { margin-top: 1.75rem }
+    .capture-readings { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 0;
+      padding: .2rem 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border) }
+    .capture-readings div { padding: .6rem 1rem .6rem 0 }
+    .capture-readings dt { color: var(--text-muted); font-size: .82rem }
+    .capture-readings dd { margin: .32rem 0 0; font-weight: 650; font-size: 1.35rem; font-variant-numeric: tabular-nums }
+    .capture-readings .collecting { color: #087369 }
+    .capture-readings .stopped { color: var(--text-muted) }
+    .capture-readings .reading-time { font-family: var(--font-mono); font-size: .86rem; line-height: 1.55 }
+    .capture-error { color: var(--status-bad); overflow-wrap: anywhere }
+    .instance-id { display: block; color: var(--text-muted); font-family: var(--font-mono); overflow-wrap: anywhere }
+    .pool-trend { display: flex; align-items: end; gap: 2px; height: 1rem; margin-top: .3rem; width: 5.5rem }
+    .pool-trend i { background: #488d85; border-radius: 1px 1px 0 0; flex: 1 1 0 }
+    .report-frame { width: 100%; min-height: 72vh; border: 1px solid var(--border); border-radius: .35rem; background: var(--bg-surface) }
+    @media (max-width: 760px) { .capture-readings { grid-template-columns: repeat(3, minmax(0, 1fr)) } }
+    @media (max-width: 430px) { .capture-readings { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+      .monitor-nav a { margin-left: 0 } }
+  </style>
+</head>
+<body>
+  <header class="monitor-header">
+    <div class="monitor-head">
+      <h1>Capy 遥测监控</h1>
+      <nav class="monitor-nav" aria-label="遥测视图">
+        <button type="button" id="show-live" aria-pressed="true">实时指标</button>
+        <button type="button" id="show-report" aria-pressed="false">分析报告</button>
+        <a id="download-report" href="/report" download="analysis.html" hidden>下载报告</a>
+      </nav>
+    </div>
+  </header>
+  <main class="monitor-panel">
+    <p id="connection-error" class="capture-error" role="status" hidden>连接中断，正在重试。</p>
+    <div id="live"><p class="empty-state">正在读取采集状态。</p></div>
+    <section id="report" aria-label="分析报告" hidden>
+      <p id="report-empty" class="empty-state">等待生成报告快照。</p>
+      <iframe id="report-frame" class="report-frame" title="Capy 遥测分析报告" hidden></iframe>
+    </section>
+  </main>
+  <script>
+    const live = document.querySelector('#live');
+    const report = document.querySelector('#report');
+    const error = document.querySelector('#connection-error');
+    const frame = document.querySelector('#report-frame');
+    const empty = document.querySelector('#report-empty');
+    const download = document.querySelector('#download-report');
+    const showLive = document.querySelector('#show-live');
+    const showReport = document.querySelector('#show-report');
+    let version = '';
+    let loaded = '';
+
+    function updateReport() {
+      download.hidden = !version;
+      empty.hidden = !!version;
+      frame.hidden = !version;
+      if (!version) {
+        if (loaded) frame.removeAttribute('src');
+        loaded = '';
+        return;
+      }
+      if (!report.hidden && version !== loaded) {
+        const previousCapture = loaded.slice(0, loaded.lastIndexOf('-'));
+        const currentCapture = version.slice(0, version.lastIndexOf('-'));
+        const scroll = loaded && previousCapture === currentCapture ? frame.contentWindow.scrollY : 0;
+        frame.onload = () => { if (scroll) frame.contentWindow.scrollTo(0, scroll); };
+        loaded = version;
+        frame.src = '/report?v=' + encodeURIComponent(version);
+      }
+    }
+
+    function selectReport(selected) {
+      live.hidden = selected;
+      report.hidden = !selected;
+      showLive.setAttribute('aria-pressed', String(!selected));
+      showReport.setAttribute('aria-pressed', String(selected));
+      updateReport();
+    }
+
+    showLive.addEventListener('click', () => selectReport(false));
+    showReport.addEventListener('click', () => selectReport(true));
+
+    async function refresh() {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4500);
+      try {
+        const response = await fetch('/live', {cache: 'no-store', signal: controller.signal});
+        if (!response.ok) throw new Error();
+        const fragment = await response.text();
+        if (live.dataset.fragment !== fragment) {
+          live.innerHTML = fragment;
+          live.dataset.fragment = fragment;
+        }
+        error.hidden = true;
+        version = live.querySelector('#live-state').dataset.reportVersion || '';
+        updateReport();
+      } catch (_) {
+        error.hidden = false;
+      } finally {
+        clearTimeout(timeout);
+        setTimeout(refresh, 2000);
+      }
+    }
+    refresh();
+  </script>
+</body>
+</html>

@@ -17,9 +17,11 @@ import com.capy.model.RiskDiagnosisResult;
 import com.capy.model.StackDiffResult;
 import com.capy.model.ThreadDumpSnapshot;
 import com.capy.model.ThreadInfo;
+import com.capy.otlp.OtlpReceiver;
 import com.capy.parser.GcAnalyzer;
 import com.capy.util.OsDetector;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -59,6 +61,7 @@ public class AppState {
         NONE,
         HELP,
         EXPORT,
+        OTLP_CAPTURE,
         INPUT_FILTER,
         INPUT_OFFLINE_JSTACK,
         INPUT_PORT,
@@ -78,6 +81,11 @@ public class AppState {
     private volatile long toastExpireMs = 0L;
     private volatile boolean busyLoading = false;
     private volatile String busyLabel = "";
+    private volatile OtlpReceiver otlpReceiver;
+    private List<String> otlpAgentArguments = Collections.emptyList();
+    private boolean otlpArgumentsVisible;
+    private volatile Path otlpReport;
+    private volatile String otlpWebUrl = "";
 
     // 导出弹窗选项
     private volatile boolean exportFullMode = false;
@@ -324,6 +332,45 @@ public class AppState {
 
     public ModalType getActiveModal() {
         return activeModal;
+    }
+
+    public OtlpReceiver getOtlpReceiver() {
+        return otlpReceiver;
+    }
+
+    public List<String> getOtlpAgentArguments() {
+        return otlpAgentArguments;
+    }
+
+    public void setOtlpCapture(OtlpReceiver receiver, List<String> agentArguments) {
+        otlpAgentArguments = agentArguments;
+        otlpArgumentsVisible = false;
+        otlpReport = null;
+        otlpReceiver = receiver;
+    }
+
+    public boolean isOtlpArgumentsVisible() {
+        return otlpArgumentsVisible;
+    }
+
+    public void toggleOtlpArguments() {
+        otlpArgumentsVisible = !otlpArgumentsVisible;
+    }
+
+    public Path getOtlpReport() {
+        return otlpReport;
+    }
+
+    public void setOtlpReport(Path report) {
+        otlpReport = report;
+    }
+
+    public String getOtlpWebUrl() {
+        return otlpWebUrl;
+    }
+
+    public void setOtlpWebUrl(String url) {
+        otlpWebUrl = url;
     }
 
     public void setActiveModal(ModalType activeModal) {

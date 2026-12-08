@@ -33,10 +33,14 @@ import com.capy.model.StackDiffResult;
 import com.capy.model.ThreadDumpSnapshot;
 import com.capy.model.ThreadInfo;
 import com.capy.model.VmTuningEvaluation;
+import com.capy.otlp.OtlpAgentArguments;
+import com.capy.otlp.OtlpReceiver;
 import com.capy.parser.HeapHistogramParser;
 import com.capy.parser.LockAnalyzer;
 import com.capy.parser.StackDiffAnalyzer;
 import com.capy.report.ReportExporter;
+import com.capy.report.OtlpReportExporter;
+import com.capy.report.OtlpWebServer;
 import com.capy.tui.view.GcMonitorView;
 import com.capy.tui.view.HeapHistogramView;
 import com.capy.tui.view.HelpAndExportModal;
@@ -56,7 +60,11 @@ import com.capy.util.OsDetector;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -77,12 +85,16 @@ public class TuiApp {
     private final DiagnosticService diagnosticService;
     private final ExecutorService workerPool;
     private final ExecutorService aiExecutor;
+    private final ScheduledExecutorService otlpReportExecutor = Executors.newSingleThreadScheduledExecutor();
     private final ScheduledExecutorService gcScheduler;
     private final OpenAiChatStreamClient aiClient = new OpenAiChatStreamClient();
     private final AiAgentHarness aiAgentHarness;
     private final AtomicReference<OpenAiChatStreamClient.StreamHandle> activeAiHandle =
             new AtomicReference<OpenAiChatStreamClient.StreamHandle>();
     private final AtomicBoolean running = new AtomicBoolean(true);
+    private volatile OtlpWebServer otlpWebServer;
+    private OtlpReceiver lastReportCapture;
+    private long lastReportRevision;
 
     public TuiApp(AppConfig config) {
         this.config = config == null ? AppConfig.defaults() : config;
@@ -122,9 +134,13 @@ public class TuiApp {
         Thread shutdownHook = new Thread(new Runnable() {
             @Override
             public void run() {
+                running.set(false);
                 try {
                     screen.stopScreen();
                 } catch (IOException ignored) {
+                } finally {
+                    stopOtlpWeb();
+                    stopOtlpCapture();
                 }
             }
         }, "capy-term-cleanup");
@@ -133,6 +149,7 @@ public class TuiApp {
         // 启动后异步扫描本地 Java 进程，若指定了 --pid 或 --jstack-file 自动初始化
         submitProcessScan(true);
         startGcBackgroundLoop();
+        otlpReportExecutor.scheduleWithFixedDelay(this::refreshOtlpWebReport, 0, 15, TimeUnit.SECONDS);
 
         try {
             while (running.get()) {
@@ -157,6 +174,9 @@ public class TuiApp {
                 }
             }
         } finally {
+            stopOtlpWeb();
+            finishOtlpCapture();
+            otlpReportExecutor.shutdown();
             cancelActiveAiDiagnosis();
             gcScheduler.shutdownNow();
             aiExecutor.shutdownNow();
@@ -193,6 +213,10 @@ public class TuiApp {
         String badges = (state.isReadOnlyMode() ? " [只读降级模式]" : "")
                 + (state.isGcRecording() ? " [GC录制中]" : "");
         String statusText = proc == null ? targetStr : (targetStr + badges);
+        OtlpReceiver receiver = state.getOtlpReceiver();
+        if (receiver != null && receiver.isRunning()) {
+            statusText = "[遥测采集中] " + statusText;
+        }
         String topRight = OsDetector.getOsType().getDisplayName() + " " + OsDetector.getOsArch() + " ";
         int rightW = Math.min(20, DisplayWidthUtils.displayWidth(topRight));
         int maxLeftW = Math.max(1, w - rightW - 1);
@@ -248,7 +272,7 @@ public class TuiApp {
                     Theme.FG_WARN, Theme.BG_HEADER, w, true);
         } else {
             canvas.drawText(0, footerY,
-                    " ←/→或0-9:切页  r:刷新  e:导出  I:AI诊断  C:AI对话  ?:帮助  q:退出",
+                    " ←/→或0-9:切页  O:遥测  r:刷新  e:导出  I:AI诊断  C:AI对话  ?:帮助  q:退出",
                     Theme.FG_MUTED, Theme.BG_HEADER, w, false);
         }
 
@@ -396,6 +420,10 @@ public class TuiApp {
             openAiFreeChat();
             return;
         }
+        if (ch == 'O') {
+            state.setActiveModal(AppState.ModalType.OTLP_CAPTURE);
+            return;
+        }
         char lower = Character.toLowerCase(ch);
         if (lower == 'h') {
             switchToTab(nextTabIndex(state.getActiveTab(), -1));
@@ -467,6 +495,23 @@ public class TuiApp {
             handleAiModalKey(modal, key);
             return;
         }
+        if (modal == AppState.ModalType.OTLP_CAPTURE) {
+            if (kt == KeyType.Enter) {
+                toggleOtlpCapture();
+            } else if (kt == KeyType.Tab) {
+                state.toggleOtlpArguments();
+            } else if (kt == KeyType.Character && key.getCharacter() != null) {
+                char c = Character.toLowerCase(key.getCharacter());
+                if (c == 'w') {
+                    exportOtlpAgentArguments();
+                } else if (c == 'r') {
+                    exportOtlpReport(state.getOtlpReceiver());
+                } else if (c == 'b') {
+                    toggleOtlpWeb();
+                }
+            }
+            return;
+        }
         if (modal == AppState.ModalType.HELP) {
             if (kt == KeyType.Enter || (kt == KeyType.Character && Character.toLowerCase(key.getCharacter()) == 'q')) {
                 state.setActiveModal(AppState.ModalType.NONE);
@@ -509,6 +554,125 @@ public class TuiApp {
             if (c >= 32) {
                 state.setInputBuffer(state.getInputBuffer() + c);
             }
+        }
+    }
+
+    private synchronized void toggleOtlpCapture() {
+        if (!running.get()) {
+            return;
+        }
+        OtlpReceiver current = state.getOtlpReceiver();
+        if (current != null && current.isRunning()) {
+            finishOtlpCapture();
+            return;
+        }
+        try {
+            Path agent = OtlpAgentArguments.getAgentPath();
+            OtlpReceiver receiver = new OtlpReceiver(config.getOtlpPort(), Paths.get(config.getExportDir()), null);
+            receiver.start();
+            state.setOtlpCapture(receiver, OtlpAgentArguments.forReceiver(receiver, agent));
+            if (!Files.isRegularFile(agent)) {
+                state.showToast("请将 opentelemetry-javaagent.jar 放在 capy.jar 同一目录", 5000L);
+            }
+        } catch (IOException | URISyntaxException e) {
+            state.showToast("无法启动遥测接收端：" + e.getMessage(), 5000L);
+        }
+    }
+
+    private synchronized void stopOtlpCapture() {
+        OtlpReceiver receiver = state.getOtlpReceiver();
+        if (receiver != null) {
+            receiver.close();
+        }
+    }
+
+    private synchronized void finishOtlpCapture() {
+        OtlpReceiver receiver = state.getOtlpReceiver();
+        if (receiver != null && receiver.isRunning()) {
+            receiver.close();
+            exportOtlpReport(receiver);
+        }
+    }
+
+    private void exportOtlpReport(OtlpReceiver receiver) {
+        if (receiver == null) {
+            return;
+        }
+        state.showToast("正在生成遥测报告…", 3000L);
+        otlpReportExecutor.submit(() -> writeOtlpReport(receiver, true));
+    }
+
+    private synchronized void toggleOtlpWeb() {
+        if (otlpWebServer != null) {
+            stopOtlpWeb();
+        } else if (running.get()) {
+            try {
+                otlpWebServer = new OtlpWebServer(config.getOtlpWebPort(), state::getOtlpReceiver);
+                state.setOtlpWebUrl(otlpWebServer.getUrl());
+                otlpReportExecutor.submit(this::refreshOtlpWebReport);
+            } catch (IOException e) {
+                state.showToast("无法启动遥测 Web 服务：" + e.getMessage(), 6000L);
+            }
+        }
+    }
+
+    private synchronized void stopOtlpWeb() {
+        OtlpWebServer server = otlpWebServer;
+        if (server != null) {
+            otlpWebServer = null;
+            state.setOtlpWebUrl("");
+            server.close();
+        }
+    }
+
+    private void refreshOtlpWebReport() {
+        OtlpReceiver receiver = state.getOtlpReceiver();
+        if (otlpWebServer == null || receiver == null) {
+            return;
+        }
+        long revision = reportRevision(receiver);
+        if (revision > 0 && (receiver != lastReportCapture || revision != lastReportRevision
+                || !Files.isRegularFile(receiver.getCaptureDirectory().resolve("analysis.html")))) {
+            writeOtlpReport(receiver, false);
+        }
+    }
+
+    private void writeOtlpReport(OtlpReceiver receiver, boolean notify) {
+        long revision = reportRevision(receiver);
+        try {
+            Path report = OtlpReportExporter.export(receiver.getCaptureDirectory());
+            lastReportCapture = receiver;
+            lastReportRevision = revision;
+            if (state.getOtlpReceiver() == receiver) {
+                state.setOtlpReport(report);
+                if (notify) {
+                    state.showToast("遥测报告已保存到采集目录的 analysis.html", 5000L);
+                }
+            }
+        } catch (IOException e) {
+            if (state.getOtlpReceiver() == receiver) {
+                state.showToast("生成遥测报告失败：" + e.getMessage(), 6000L);
+            }
+        }
+    }
+
+    private static long reportRevision(OtlpReceiver receiver) {
+        OtlpReceiver.CaptureStatus capture = receiver.getCaptureStatus();
+        return capture.spanCount + capture.metricCount;
+    }
+
+    private void exportOtlpAgentArguments() {
+        OtlpReceiver receiver = state.getOtlpReceiver();
+        if (receiver == null || !receiver.isRunning()) {
+            return;
+        }
+        Path file = receiver.getCaptureDirectory().resolve("agent-args.txt");
+        try {
+            String arguments = String.join(" ", state.getOtlpAgentArguments()) + System.lineSeparator();
+            Files.write(file, arguments.getBytes(StandardCharsets.UTF_8));
+            state.showToast("Agent 参数已保存到采集目录的 agent-args.txt", 4000L);
+        } catch (IOException e) {
+            state.showToast("保存 Agent 参数失败：" + e.getMessage(), 5000L);
         }
     }
 

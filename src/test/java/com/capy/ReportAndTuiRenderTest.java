@@ -125,6 +125,8 @@ public class ReportAndTuiRenderTest {
             TuiApp.renderToCanvas(canvas, state);
             state.setActiveModal(AppState.ModalType.EXPORT);
             TuiApp.renderToCanvas(canvas, state);
+            state.setActiveModal(AppState.ModalType.OTLP_CAPTURE);
+            TuiApp.renderToCanvas(canvas, state);
             state.setActiveModal(AppState.ModalType.NONE);
         }
 

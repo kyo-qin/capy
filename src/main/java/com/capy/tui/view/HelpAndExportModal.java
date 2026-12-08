@@ -25,6 +25,10 @@ public final class HelpAndExportModal {
             AiDiagnosisModal.render(canvas, state);
             return;
         }
+        if (modal == AppState.ModalType.OTLP_CAPTURE) {
+            OtlpCaptureModal.render(canvas, state);
+            return;
+        }
         int w = canvas.getWidth();
         int h = canvas.getHeight();
         int boxW = Math.min(w - 4, 74);
@@ -40,7 +44,7 @@ public final class HelpAndExportModal {
             canvas.drawBox(x, y, boxW, boxH, "Capy 快捷键帮助 (Esc 关闭)", true);
             List<String> lines = Arrays.asList(
                     "全局: ←/→ (或 h/l, [/]) 左右切换视图 | 0-9 直达视图 | Tab 切换列表/详情焦点",
-                    "      ↑/↓ (或 j/k) 选择与滚动 | r 刷新 | e 导出HTML | I(大写) AI诊断 | C(大写) AI对话 | ? 帮助 | q 退出",
+                    "      ↑/↓ (或 j/k) 选择与滚动 | r 刷新 | e 导出HTML | I AI诊断 | C AI对话 | O 遥测 | ? 帮助 | q 退出",
                     "AI 弹窗  : 默认只读自动+中高危人工审批(y/YES确认) | n 新会话 | h 历史 | w 导出MD | s 停止",
                     "[0]容量调优: 评估各VM堆/GC/Meta参数并给推荐值 | Enter 锁定/取消锁定目标",
                     "[1]应用发现: Enter 锁定/取消锁定目标 | s 切换排序(CPU/均CPU/MEM/PID) | / 过滤",

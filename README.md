@@ -24,7 +24,6 @@
   <p>
     <img alt="Java 8+" src="https://img.shields.io/badge/Java-8%2B-orange?style=flat-square" />
     <img alt="Platform" src="https://img.shields.io/badge/Platform-Linux%20%7C%20macOS-blue?style=flat-square" />
-    <img alt="Single JAR" src="https://img.shields.io/badge/Single%20JAR-%3C%201MB-0F766E?style=flat-square" />
     <img alt="AIOps & Shell AI" src="https://img.shields.io/badge/AIOps-Shell%20AI%20Harness-6366F1?style=flat-square" />
     <img alt="Tool Guardrails" src="https://img.shields.io/badge/Security-Read--Only%20Harness-16A34A?style=flat-square" />
   </p>
@@ -32,7 +31,7 @@
 
 ---
 
-**Capy** is a lightweight terminal **AIOps & Shell AI Harness** for Linux and macOS. Packaged into a single executable JAR under `1 MB`, it comes out of the box with zero-intrusion Java 8 local JVM diagnostics across 10 views, offline HTML reporting, streaming OpenAI-compatible AI diagnostics, and a guarded tool harness—evolving steadily toward a full production terminal AI operations workbench.
+**Capy** is a lightweight terminal **AIOps & Shell AI Harness** for Linux and macOS. It comes out of the box with zero-intrusion Java 8 local JVM diagnostics across 10 views, offline HTML reporting, streaming OpenAI-compatible AI diagnostics, and a guarded tool harness.
 
 ## Screenshots
 
@@ -89,7 +88,7 @@ Built in pure Java 8 over standard `HttpURLConnection` with zero extra framework
 ## Requirements
 
 - **JDK 8+** (for compiling and invoking local `jps` / `jstat` / `jstack` / `jmap`)
-- **Maven 3.x** (to build the shaded JAR)
+- **Maven 3.x** (required only to build the shaded JAR)
 
 ## Quick Start
 
@@ -116,12 +115,14 @@ For intranet deployments, point `CAPY_AI_URL` to your internal OpenAI Chat Compl
 ### 3. Start & Stop
 
 ```bash
-# Launch the TUI (auto-builds if JAR is missing; pass --build to force rebuild)
+# Launch the TUI
 ./start.sh
 
 # Gracefully stop from another terminal
 ./stop.sh
 ```
+
+For deployment, copy `start.sh`, `stop.sh`, and the built `target/capy.jar` to the target machine with the same directory layout. Source code and Maven are not needed to start the application.
 
 Headless CLI examples:
 

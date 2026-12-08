@@ -1,5 +1,8 @@
 package com.capy.agentapp;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -10,6 +13,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.SQLException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -24,10 +28,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 面向 Capy 调试的独立模拟目标 JVM 主程序（Java 8 兼容，零外部依赖）。
+ * 面向 Capy 调试的独立模拟目标 JVM 主程序（Java 8 兼容）。
  * <p>
  * 模拟线程池任务波动、可控 CPU 热点、轻度锁竞争、可选死锁、周期性 Minor GC、
- * 堆对象变动以及本地回环长连接。
+ * 堆对象变动、本地回环长连接和固定耗时的 HTTP 接口。
  */
 public class AgentAppMain {
 
@@ -38,6 +42,7 @@ public class AgentAppMain {
     private static final CountDownLatch STOP_LATCH = new CountDownLatch(1);
 
     private static final int DEFAULT_PORT = 18080;
+    private static final int DEFAULT_HTTP_PORT = 18081;
     private static final int MAX_CACHE_ENTRIES = 256;
 
     /**
@@ -108,6 +113,9 @@ public class AgentAppMain {
         final List<Socket> clientSockets = new ArrayList<Socket>();
         final List<Socket> acceptedSockets = new ArrayList<Socket>();
         final ServerSocket[] serverHolder = new ServerSocket[1];
+        final MockOrderDatabase database = new MockOrderDatabase();
+        database.initialize();
+        final HttpServer httpServer = createHttpServer(database);
 
         // 1. 线程池任务投递：保持适度活跃线程与队列波动
         Thread poolFeeder = new Thread(new Runnable() {
@@ -264,6 +272,9 @@ public class AgentAppMain {
             @Override
             public void run() {
                 RUNNING.set(false);
+                if (httpServer != null) {
+                    httpServer.stop(0);
+                }
                 orderPool.shutdownNow();
                 reportPool.shutdownNow();
                 closeQuietly(serverHolder[0]);
@@ -282,17 +293,77 @@ public class AgentAppMain {
         for (Thread worker : workers) {
             worker.start();
         }
+        if (httpServer != null) {
+            httpServer.start();
+        }
 
         String jvmName = ManagementFactory.getRuntimeMXBean().getName();
         String pid = jvmName.contains("@") ? jvmName.substring(0, jvmName.indexOf('@')) : jvmName;
         System.out.println("PID=" + pid);
         System.out.println("PORT=" + boundPort);
+        System.out.println("HTTP_PORT=" + (httpServer == null ? -1 : httpServer.getAddress().getPort()));
         System.out.println("NETWORK=" + networkStatus);
         System.out.println("DEADLOCK=" + enableDeadlock);
         System.out.println("AGENT_APP_READY");
         System.out.flush();
 
         STOP_LATCH.await();
+    }
+
+    private static HttpServer createHttpServer(MockOrderDatabase database) {
+        int port = Integer.getInteger("agent.http.port", DEFAULT_HTTP_PORT);
+        try {
+            HttpServer server;
+            try {
+                server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 16);
+            } catch (IOException e) {
+                if (port == 0) {
+                    throw e;
+                }
+                server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 16);
+            }
+            server.createContext("/api/fast", exchange -> handleHttp(exchange, "/api/fast", 10L, database::queryTotal));
+            server.createContext("/api/slow", exchange -> handleHttp(exchange, "/api/slow", 150L, database::queryTotalByItem));
+            return server;
+        } catch (IOException e) {
+            System.err.println("HTTP 监听启动失败：" + e.getMessage());
+            return null;
+        }
+    }
+
+    private interface OrderQuery {
+        int execute() throws SQLException;
+    }
+
+    private static void handleHttp(HttpExchange exchange, String path, long delayMs, OrderQuery query) throws IOException {
+        try {
+            if (!path.equals(exchange.getRequestURI().getPath())) {
+                exchange.sendResponseHeaders(404, -1);
+                return;
+            }
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                exchange.getResponseHeaders().set("Allow", "GET");
+                exchange.sendResponseHeaders(405, -1);
+                return;
+            }
+            sleepQuietly(delayMs);
+            int total;
+            try {
+                total = query.execute();
+            } catch (SQLException e) {
+                System.err.println("订单查询失败：" + e.getMessage());
+                exchange.sendResponseHeaders(500, -1);
+                return;
+            }
+            byte[] body = ("{\"status\":\"ok\",\"totalCents\":" + total + "}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream output = exchange.getResponseBody()) {
+                output.write(body);
+            }
+        } finally {
+            exchange.close();
+        }
     }
 
     private static Thread createLockContender(String name) {

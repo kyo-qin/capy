@@ -31,12 +31,12 @@ AI_MODEL="${CAPY_AI_MODEL:-${SYSTOOL_AI_MODEL:-deepseek-chat}}"
 PID_FILE="$SCRIPT_DIR/capy.pid"
 JAR_FILE="$SCRIPT_DIR/target/capy.jar"
 
-FORCE_BUILD=false
 APP_ARGS=()
 for arg in "$@"; do
   case "$arg" in
     --build)
-      FORCE_BUILD=true
+      echo "请先构建并部署 $JAR_FILE，再启动 Capy。" >&2
+      exit 1
       ;;
     *)
       APP_ARGS+=("$arg")
@@ -54,13 +54,8 @@ if [[ -f "$PID_FILE" ]]; then
   rm -f "$PID_FILE"
 fi
 
-if [[ "$FORCE_BUILD" == "true" ]] || [[ ! -f "$JAR_FILE" ]]; then
-  echo "正在编译打包 Capy..."
-  (cd "$SCRIPT_DIR" && mvn -q clean package -DskipTests)
-fi
-
 if [[ ! -f "$JAR_FILE" ]]; then
-  echo "未找到可执行 JAR: $JAR_FILE" >&2
+  echo "未找到可执行 JAR，请将 capy.jar 部署到: $JAR_FILE" >&2
   exit 1
 fi
 

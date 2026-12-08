@@ -6,12 +6,18 @@ import com.capy.config.AppConfig;
 import com.capy.model.DiagnosticReport;
 import com.capy.model.HostCapacityTuningReport;
 import com.capy.model.JavaProcessInfo;
+import com.capy.otlp.OtlpAgentArguments;
+import com.capy.otlp.OtlpReceiver;
 import com.capy.report.ConsoleInspectionPrinter;
 import com.capy.report.ReportExporter;
 import com.capy.tui.TuiApp;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -64,11 +70,38 @@ public final class Main {
             runHostTune(config);
             return;
         }
+        if (config.getRunMode() == AppConfig.RunMode.OTLP_RECEIVER) {
+            runOtlpReceiver(config);
+            return;
+        }
 
         try {
             new TuiApp(config).run();
         } catch (IOException e) {
             System.err.println("启动 TUI 终端界面失败: " + e.getMessage());
+            System.exit(1);
+        }
+    }
+
+    private static void runOtlpReceiver(AppConfig config) {
+        try {
+            Path agent = OtlpAgentArguments.getAgentPath();
+            OtlpReceiver receiver = new OtlpReceiver(config.getOtlpPort(), Paths.get(config.getExportDir()), System.out);
+            Runtime.getRuntime().addShutdownHook(new Thread(receiver::close, "capy-otlp-shutdown"));
+            receiver.start();
+
+            System.out.println("OTLP/HTTP 接收地址：" + receiver.getEndpoint());
+            System.out.println("采集目录：" + receiver.getCaptureDirectory().toAbsolutePath());
+            if (!Files.isRegularFile(agent)) {
+                System.out.println("请将 OpenTelemetry Java Agent JAR 放到：" + agent);
+            }
+            System.out.println("在被测应用的 -jar 之前加入以下 JVM 参数：");
+            for (String argument : OtlpAgentArguments.forReceiver(receiver, agent)) {
+                System.out.println("  " + argument);
+            }
+            System.out.println("按 Ctrl+C 停止接收。");
+        } catch (IOException | URISyntaxException e) {
+            System.err.println("启动 OTLP/HTTP 接收服务失败：" + e.getMessage());
             System.exit(1);
         }
     }
@@ -165,6 +198,8 @@ public final class Main {
         String aiUrl = null;
         String aiKey = null;
         String aiModel = null;
+        int otlpPort = 4318;
+        int otlpWebPort = 8088;
 
         if (args != null) {
             for (int i = 0; i < args.length; i++) {
@@ -184,6 +219,18 @@ public final class Main {
                     mode = AppConfig.RunMode.INSPECT_ALL;
                 } else if ("--tune".equals(arg)) {
                     mode = AppConfig.RunMode.TUNE;
+                } else if ("--otlp-receive".equals(arg)) {
+                    mode = AppConfig.RunMode.OTLP_RECEIVER;
+                } else if ("--otlp-port".equals(arg)) {
+                    otlpPort = parseIntArg(requireValue(args, ++i, arg), arg);
+                    if (otlpPort < 0 || otlpPort > 65535) {
+                        throw new IllegalArgumentException("--otlp-port 需要 0 到 65535 之间的整数");
+                    }
+                } else if ("--otlp-web-port".equals(arg)) {
+                    otlpWebPort = parseIntArg(requireValue(args, ++i, arg), arg);
+                    if (otlpWebPort < 0 || otlpWebPort > 65535) {
+                        throw new IllegalArgumentException("--otlp-web-port 需要 0 到 65535 之间的整数");
+                    }
                 } else if ("--out".equals(arg)) {
                     exportDir = requireValue(args, ++i, arg);
                 } else if ("--jdk-home".equals(arg)) {
@@ -218,7 +265,7 @@ public final class Main {
         return new AppConfig(
                 mode, pid, jdkHome, exportDir, mask, fullMode,
                 jstackFiles, port, gcInterval, diffCount, diffInterval,
-                AiConfig.resolve(aiUrl, aiKey, aiModel));
+                AiConfig.resolve(aiUrl, aiKey, aiModel), otlpPort, otlpWebPort);
     }
 
     private static String requireValue(String[] args, int idx, String flag) {
@@ -245,7 +292,10 @@ public final class Main {
         System.out.println("  --inspect <PID>          执行单应用一键 VM 巡检，在屏幕输出风险并导出 HTML 报告（别名 --export）");
         System.out.println("  --inspect-all            对本机全部 Java 应用执行一键 VM 巡检并逐一导出 HTML 报告");
         System.out.println("  --tune                   根据宿主机资源与已部署 VM 数量评估所有启动参数并导出调优 HTML 报告");
-        System.out.println("  --out <目录>             HTML 报告导出目录（默认 ./reports）");
+        System.out.println("  --otlp-receive           启动本机 OTLP/HTTP 接收服务，采集指标与 Trace");
+        System.out.println("  --otlp-port <端口>       OTLP 接收端口（默认 4318，0 表示自动分配）");
+        System.out.println("  --otlp-web-port <端口>   TUI 遥测 Web 查看端口（默认 8088，0 表示自动分配）");
+        System.out.println("  --out <目录>             HTML 报告或 OTLP 采集目录（默认 ./reports）");
         System.out.println("  --jdk-home <目录>        显式指定 JDK 根目录（PATH 未配置时额外兜底）");
         System.out.println("  --jstack-file <文件列表> 逗号分隔的离线 JStack 文件（供 view 只读降级模式导入分析）");
         System.out.println("  --port <端口>            手动指定服务监听端口（供 view 只读网络过滤使用）");
