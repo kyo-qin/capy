@@ -9,16 +9,15 @@
     <strong>Capy</strong> — 终端 AIOps 与 Shell AI Harness
   </p>
 
-  <h3>生产告警别慌，让 Capy 冷静接管终端。</h3>
-
   <p>
     <a href="./README.md">English</a> ·
-    <a href="#运行截图">运行截图</a> ·
-    <a href="#核心特性">核心特性</a> ·
     <a href="#快速开始">快速开始</a> ·
+    <a href="#测试环境遥测采集">压测采集</a> ·
+    <a href="#核心特性">核心特性</a> ·
     <a href="#aiops-与-shell-ai-harness">AI Harness</a> ·
     <a href="#常用-tui-快捷键">快捷键</a> ·
-    <a href="#本地调试靶机-agentapp">调试靶机</a>
+    <a href="#本地调试靶机-agentapp">调试靶机</a> ·
+    <a href="#运行截图">运行截图</a>
   </p>
 
   <p>
@@ -31,27 +30,67 @@
 
 ---
 
-**Capy** 是一款面向 Linux 与 macOS 的轻量级终端 **AIOps 与 Shell AI Harness**，提供零侵入 Java 8 本地 JVM 诊断、离线 HTML 报告导出、兼容 OpenAI 协议的流式 AI 以及受控运维工具。
+**Capy** 是面向 Linux 和 macOS 的 Java 系统诊断工具，提供终端界面（TUI）和 HTML 报告。本机诊断可直接查看线程、锁、GC 和网络。测试环境可通过 Java Agent 采集压测流量、SQL 耗时、请求线程栈和池指标。配置 AI 后，可在终端继续追问诊断结果。
 
-## 运行截图
+## 快速开始
 
-### 应用发现与深度资源体检（`[1]`）
+安装 JDK 8 或更高版本。本机 JVM 诊断使用 `jps`、`jstat`、`jstack` 等 JDK 工具。只有从源码构建时需要 Maven 3.x。
 
-实时展示本机 Java 进程列表与深度资源面板，涵盖 CPU / 内存占用、堆与 GC 参数风险提醒、监听端口及脱敏启动命令。
+已有可执行 JAR 时，在文件所在目录运行：
 
-![应用发现与深度资源体检](./docs/screenshots/process-discovery.jpg)
+```bash
+java -jar capy.jar
+```
 
-### AI 流式辅助诊断（按 `I`）
+从源码启动时，在项目根目录运行：
 
-自动汇聚进程、线程、锁竞争、GC、网络与容量调优数据，流式输出 `P0`/`P1`/`P2` 分级优化建议与后续排查指引，并支持携带上下文继续追问。
+```bash
+mvn clean package
+java -jar target/capy.jar
+```
 
-![AI 流式辅助诊断](./docs/screenshots/ai-diagnosis.jpg)
+进入 TUI 后，在 `[1]` 选中 Java 进程并按 `Enter` 锁定目标，可切换到线程、锁或 GC 视图继续排查。本机诊断和遥测采集无需配置 AI Key。
 
-### AI 多轮对话与工具 Harness（按 `C`）
+部署时可直接复制并运行 `capy.jar`。如需使用 `./start.sh` 和 `./stop.sh`，将两个脚本与 `target/capy.jar` 按仓库中的目录结构一并复制。
 
-支持在终端内直接发起多轮咨询、开启新会话并随时从历史列表切回旧对话继续追问，同时按需自主调用白名单工具（如 `list_java_processes`）核实真实进程与宿主机状态。
+### 命令行巡检
 
-![AI 多轮对话与工具 Harness](./docs/screenshots/ai-chat.jpg)
+将示例中的 `12345` 换成实际 PID。
+
+```bash
+java -jar target/capy.jar --inspect 12345
+java -jar target/capy.jar --inspect-all
+java -jar target/capy.jar --tune
+```
+
+## 测试环境遥测采集
+
+Capy 内置 OTLP 接收端，压测采集无需已有 APM。Capy 与被测应用需共享回环网络，例如直接运行在同一台主机上。
+
+| 文件 | 用途 |
+| --- | --- |
+| `capy.jar` | 运行 Capy，接收数据并生成报告 |
+| `opentelemetry-javaagent.jar` | 加载到被测 JVM，采集受支持的 HTTP、JDBC 等调用 |
+| `capy-request-stack.jar` | 可选扩展，用于请求线程栈采样和池级监控 |
+
+将所需 JAR 放在同一目录。从源码构建时，文件均在 `target/` 中。检测到扩展后，Capy 会在生成的参数中加入 `-Dotel.javaagent.extensions`。
+
+1. 在 TUI 按大写 `O` 打开遥测窗口，再按 `Enter` 启动接收端。默认监听 `127.0.0.1:4318`，可在启动 Capy 时用 `--otlp-port` 修改。
+2. 按 `Tab` 查看生成的 Agent 参数，或按 `w` 保存到采集目录的 `agent-args.txt`。将参数加到被测应用的 JVM 启动命令中，放在 `-jar` 之前，然后重启应用。可用[本地调试靶机](#本地调试靶机-agentapp)验证。
+3. 发起压测。窗口显示最近 60 秒按 P95 排序的 HTTP 接口 Top 10，以及样本数、P50 和 P99。按 `b` 启停 Web 查看。默认地址为 `http://127.0.0.1:8088`，可用 `--otlp-web-port` 修改。Web 每 2 秒刷新内存中的接口、JVM 和池指标，有新增数据时每 15 秒生成 HTML 快照。按 `Esc` 返回诊断台，采集会继续。
+4. 按 `r` 生成报告快照，或按 `Enter` 停止采集并生成最终报告。默认路径为 `reports/otlp-*/analysis.html`，原始 Trace 和指标也会以 OTLP Protobuf 格式保存在对应目录。Web 已开启时，停止采集后仍可查看和下载最终报告。
+
+### 报告内容
+
+- **接口耗时与 SQL**。以相同时间刻度对比同一接口的典型请求（P50）和最慢请求，展示已采集的子调用及其耗时、SQL 文本，以及子调用未覆盖的时间段。JDBC 绑定参数保留为 `?`。
+- **请求线程栈**。启用扩展后，可在 JDK `HttpServer` 同步请求的瀑布图中查看落在未覆盖区间内的栈样本。
+- **池级监控**。启用扩展后，可查看 `ThreadPoolExecutor` 的线程数、忙闲状态、队列深度及峰值。HikariCP 需启用 `registerMbeans`，Jedis 需启用 Commons Pool2 JMX。连接池指标包括连接上限、活跃和空闲连接数、等待线程数及峰值。
+
+也可在命令行单独启动接收端：
+
+```bash
+java -jar target/capy.jar --otlp-receive --out ./reports
+```
 
 ## 核心特性
 
@@ -85,24 +124,9 @@
   - **分级防误触确认**：**中危**指令按 `y` 允许 / `n` 或 `Esc` 拒绝；**高危**指令（如 `kill`、`rm`、`truncate`、服务启停、`sysctl -w`、`jinfo` 改参、`jstack -F` 等）需手动输入大写 `YES` 后回车放行。拒绝后将结果回传 AI 自动改给替代方案。
   - **本地审计日志**：每次策略拦截、人工审批决策、脱敏命令、原因与退出码/耗时均自动追加写入 `<exportDir>/capy-ops-audit.log`（默认 `./reports/capy-ops-audit.log`）。
 
-## 环境要求
+### 配置 AI 接口（可选）
 
-- **JDK 8+**（用于编译及调用本地 `jps` / `jstat` / `jstack` / `jmap`）
-- **Maven 3.x**（仅构建可执行 JAR 时需要）
-
-## 快速开始
-
-### 1. 构建
-
-```bash
-mvn clean package
-```
-
-构建完成后生成可执行单文件：`target/capy.jar`。
-
-### 2. 配置 AI 接口（默认对接 DeepSeek 公网地址）
-
-在项目根目录创建 `.env.local`（已被 `.gitignore` 忽略，不会提交到仓库）：
+使用 `./start.sh` 时，在脚本所在目录创建 `.env.local`，脚本会自动加载。默认使用 DeepSeek。
 
 ```bash
 CAPY_AI_URL="https://api.deepseek.com/v1/chat/completions"
@@ -112,58 +136,7 @@ CAPY_AI_MODEL="deepseek-chat"
 
 内网环境可将 `CAPY_AI_URL` 修改为内网 OpenAI Chat Completions 兼容地址（支持根域名、`/v1` 或完整 `/v1/chat/completions`）；同时兼容 `OPENAI_BASE_URL` / `OPENAI_API_KEY`、旧版 `SYSTOOL_AI_*` 环境变量及 `-Dcapy.ai.*` 系统属性，也支持命令行参数 `--ai-url` / `--ai-key` / `--ai-model` 覆盖。
 
-### 3. 启动与停止
-
-```bash
-# 启动 TUI
-./start.sh
-
-# 在另一个终端优雅停止
-./stop.sh
-```
-
-部署时将 `start.sh`、`stop.sh` 和构建好的 `target/capy.jar` 按相同目录结构复制到目标机器。启动时无需源码和 Maven。
-
-常用无头命令行示例：
-
-```bash
-java -jar target/capy.jar --inspect <PID>
-java -jar target/capy.jar --inspect-all
-java -jar target/capy.jar --tune
-```
-
-### 测试环境遥测采集
-
-将发布包中的 `opentelemetry-javaagent.jar` 与 `capy.jar` 放在同一目录。使用 Maven 打包时，这两个文件都在 `target/` 中。
-
-需要在报告里查看未覆盖区间的请求线程栈时，将 `capy-request-stack.jar` 也放在同一目录。Capy 生成的 JVM 参数会包含 `-Dotel.javaagent.extensions`。重启被测应用后，扩展会采样 JDK `HttpServer` 同步请求的处理线程，将样本随请求 Trace 导出。报告在瀑布图中标出落在未覆盖区间内的采样点。
-
-该扩展也会采集池指标。报告的「池级监控」显示 `ThreadPoolExecutor` 的大小、忙闲、线程状态、队列深度和队列峰值。HikariCP 需要启用 `registerMbeans`，Jedis 需要启用 Commons Pool2 的 JMX 监控。连接池指标包括当前连接数、上限、活跃和空闲连接数，以及等待连接的线程数和峰值。
-
-启动 TUI 后按大写 `O` 打开遥测采集，按 `Enter` 启动接收端。窗口按 P95 显示最近 60 秒采集到的 HTTP 接口 Top 10、样本数、P50 和 P99。按 `Tab` 查看 Agent 参数，按 `w` 将参数保存到采集目录的 `agent-args.txt`。按 `r` 生成快照报告，或按 `Enter` 停止采集并生成报告，文件均为采集目录下的 `analysis.html`。报告以同一时间刻度对比同接口的典型请求和最慢请求，标出子调用覆盖的时间与未覆盖区间。按 `Esc` 返回诊断台时采集继续运行。
-
-在遥测窗口按 `b` 启停 Web 查看。默认地址为 `http://127.0.0.1:8088`，启动 Capy 时可用 `--otlp-web-port` 修改端口。浏览器每 2 秒读取内存里的接口、JVM 和池指标。有新批次时，Capy 每 15 秒生成一份 HTML 快照。停止采集后，仍可在 Web 页面查看和下载最终报告。
-
-也可从命令行启动接收端：
-
-```bash
-java -jar target/capy.jar --otlp-receive --out ./reports
-```
-
-将 Capy 输出的 JVM 参数放在被测应用的 `-jar` 之前并重启应用。接收端默认监听 `127.0.0.1:4318`，可用 `--otlp-port` 改端口。Capy 和被测应用需共享回环网络，例如在同一台主机直接运行。接收的 Trace 和指标会保存到独立的 `otlp-*` 目录，格式为 OTLP Protobuf。
-
-使用项目自带的靶机验证时，`--with-agent` 加载 OpenTelemetry Agent 和 Capy 扩展，`--http-load` 持续访问 `/api/fast` 和 `/api/slow`：
-
-```bash
-./agentApp/start.sh --with-agent --http-load
-tail -f agentApp/logs/http-load.log
-# 验证结束后停止靶机和请求循环
-./agentApp/stop.sh
-```
-
-需要手动发请求时，只加 `--with-agent`。Agent 和扩展默认从 Capy 的 `target/` 目录读取，缺少文件时在项目根目录执行 `mvn package` 生成。如果 Capy 使用其他接收端口，启动时用 `CAPY_OTLP_ENDPOINT` 指定窗口里显示的地址。
-
-靶机启动时会初始化 H2 内存数据库。`/api/fast` 用一条 JOIN 查询订单总价，`/api/slow` 先查订单明细，再逐项查商品价格，共五条 SQL。两个接口返回相同的订单总价，并保留固定的模拟等待时间。报告在对应的数据库调用下显示采集到的 SQL，JDBC 参数保留为 `?`。
+直接使用 `java -jar` 时，在启动前导出对应环境变量，或传入 JVM 属性和命令行参数。
 
 ## 常用 TUI 快捷键
 
@@ -174,6 +147,7 @@ tail -f agentApp/logs/http-load.log
 | `Tab` | 切换列表 / 详情焦点（AI 弹窗内切换输入 / 浏览模式） |
 | `Enter` | `[1]`/`[0]` 锁定或取消锁定目标；AI 弹窗浏览态切入输入 |
 | `I`（大写） | 对选中/锁定应用执行 AI 流式辅助诊断（排除堆直方图） |
+| `O`（大写） | 打开遥测采集窗口 |
 | `C`（大写） | 打开独立的 AI 多轮对话窗口（黑屏内网自由咨询） |
 | `n` / `Ctrl+N` | 在 AI 对话内开启新会话（原会话保留在内存历史中） |
 | `h` / `Ctrl+L` 或 `[`/`]` | 打开历史会话列表切回旧对话（列表内 `d` 删除），或快速前后切换会话 |
@@ -183,7 +157,7 @@ tail -f agentApp/logs/http-load.log
 
 ## 本地调试靶机 (agentApp)
 
-仓库内置独立的零依赖 Java 8 模拟目标应用 `agentApp/`（模拟线程池波动、可控 CPU 热点、轻度锁竞争/可选死锁、Minor GC 与本地回环连接），便于开箱调试 Capy：
+仓库内置 Java 8 靶机 `agentApp/`，模拟线程池活动、CPU 热点、锁竞争、Minor GC 和本地回环连接，并通过 H2 内存数据库提供 HTTP 测试接口。
 
 ```bash
 # 启动后台模拟 JVM（默认监听 127.0.0.1:18080）
@@ -192,6 +166,37 @@ tail -f agentApp/logs/http-load.log
 # 可选：开启真实死锁或更换端口
 JAVA_OPTS="-Dagent.deadlock=true -Dagent.port=18081" ./agentApp/start.sh
 
-# 停止模拟 JVM
+# 停止靶机及请求循环
 ./agentApp/stop.sh
 ```
+
+验证压测采集时，先在 Capy 按 `O`、`Enter` 启动接收端，再在另一个终端运行：
+
+```bash
+./agentApp/start.sh --with-agent --http-load
+tail -f agentApp/logs/http-load.log
+```
+
+`--with-agent` 要求加载 Java Agent 和 Capy 扩展，可单独使用并手动发送 HTTP 请求。`--http-load` 持续请求 `/api/fast` 和 `/api/slow`，也会自动加载 Java Agent，并在扩展 JAR 存在时加载扩展。脚本会打印实际 HTTP 地址。Agent 默认向 `http://127.0.0.1:4318` 发送数据，可通过 `CAPY_OTLP_ENDPOINT` 指定其他地址。
+
+两个接口返回相同的订单总价。`/api/fast` 执行一条 JOIN 查询，`/api/slow` 先查订单明细，再逐项查商品价格，共五条 SQL。接口还包含固定的模拟等待时间，可在报告中结合 SQL 耗时与请求栈查看。
+
+## 运行截图
+
+### 应用发现与深度资源体检（`[1]`）
+
+实时展示本机 Java 进程列表与深度资源面板，涵盖 CPU / 内存占用、堆与 GC 参数风险提醒、监听端口及脱敏启动命令。
+
+![应用发现与深度资源体检](./docs/screenshots/process-discovery.jpg)
+
+### AI 流式辅助诊断（按 `I`）
+
+自动汇聚进程、线程、锁竞争、GC、网络与容量调优数据，流式输出 `P0`/`P1`/`P2` 分级优化建议与后续排查指引，并支持携带上下文继续追问。
+
+![AI 流式辅助诊断](./docs/screenshots/ai-diagnosis.jpg)
+
+### AI 多轮对话与工具 Harness（按 `C`）
+
+支持在终端内直接发起多轮咨询、开启新会话并随时从历史列表切回旧对话继续追问，同时按需自主调用白名单工具（如 `list_java_processes`）核实真实进程与宿主机状态。
+
+![AI 多轮对话与工具 Harness](./docs/screenshots/ai-chat.jpg)

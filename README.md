@@ -9,16 +9,15 @@
     <strong>Capy</strong> — Terminal AIOps &amp; Shell AI Harness
   </p>
 
-  <h3>Stay calm when production burns.</h3>
-
   <p>
     <a href="./README_zh.md">简体中文</a> ·
-    <a href="#screenshots">Screenshots</a> ·
-    <a href="#features">Features</a> ·
     <a href="#quick-start">Quick Start</a> ·
+    <a href="#load-test-telemetry">Load Test Telemetry</a> ·
+    <a href="#features">Features</a> ·
     <a href="#aiops--shell-ai-harness">AI Harness</a> ·
     <a href="#keybindings">Keybindings</a> ·
-    <a href="#local-demo-target-agentapp">Demo Target</a>
+    <a href="#local-demo-target-agentapp">Demo Target</a> ·
+    <a href="#screenshots">Screenshots</a>
   </p>
 
   <p>
@@ -31,27 +30,67 @@
 
 ---
 
-**Capy** is a lightweight terminal **AIOps & Shell AI Harness** for Linux and macOS. It comes out of the box with zero-intrusion Java 8 local JVM diagnostics across 10 views, offline HTML reporting, streaming OpenAI-compatible AI diagnostics, and a guarded tool harness.
+**Capy** is a Java diagnostics tool for Linux and macOS with a terminal UI (TUI) and HTML reports. Inspect threads, locks, GC, and network activity on local JVMs, or use a Java agent in a test environment to capture HTTP traffic, SQL timings, request thread stacks, and pool metrics. Configure an AI endpoint to ask follow-up questions from the terminal.
 
-## Screenshots
+## Quick Start
 
-### Process Discovery & Resource Health (`[1]`)
+Install JDK 8 or later. Local JVM diagnostics use JDK tools such as `jps`, `jstat`, and `jstack`. Maven 3.x is required to build from source.
 
-Lists local JVMs with real-time `CPU%`, average CPU, `RSS`, threads, GC/heap configuration warnings, listening ports, and masked startup commands.
+If you already have the executable JAR, run it from its directory:
 
-![Process Discovery & Resource Health](./docs/screenshots/process-discovery.jpg)
+```bash
+java -jar capy.jar
+```
 
-### Streaming AI Diagnostics (`I`)
+To build and run from source, use the repository root:
 
-Collects non-heap runtime snapshots across process, threads, locks, GC, network, and VM tuning to produce prioritized (`P0`/`P1`/`P2`) recommendations and follow-up guidance.
+```bash
+mvn clean package
+java -jar target/capy.jar
+```
 
-![Streaming AI Diagnostics](./docs/screenshots/ai-diagnosis.jpg)
+In the TUI, select a Java process in `[1]` and press `Enter` to lock onto it. Then switch to the thread, lock, or GC views to investigate. Local diagnostics and telemetry collection work without an AI key.
 
-### Multi-Turn AI Chat & Tool Harness (`C`)
+For deployment, copy and run `capy.jar` directly. To use `./start.sh` and `./stop.sh`, copy both scripts and `target/capy.jar` with the same directory layout as the repository.
 
-Terminal-native multi-turn chat supporting multiple concurrent conversations (with instant session creation and history switching) that invokes allowlisted tools (such as `list_java_processes`) on demand to verify live host and JVM state.
+### Headless Inspection
 
-![Multi-Turn AI Chat & Tool Harness](./docs/screenshots/ai-chat.jpg)
+Replace `12345` with the target PID.
+
+```bash
+java -jar target/capy.jar --inspect 12345
+java -jar target/capy.jar --inspect-all
+java -jar target/capy.jar --tune
+```
+
+## Load Test Telemetry
+
+Capy includes an OTLP receiver and works without an existing APM setup. Capy and the application under test must share the same loopback network, for example by running directly on the same host.
+
+| File | Purpose |
+| --- | --- |
+| `capy.jar` | Runs Capy, receives data, and generates reports |
+| `opentelemetry-javaagent.jar` | Loads into the target JVM and captures supported calls such as HTTP and JDBC |
+| `capy-request-stack.jar` | Optional extension for request thread stack sampling and pool monitoring |
+
+Place the JARs in the same directory. When building from source, they are in `target/`. If Capy finds the extension, it adds `-Dotel.javaagent.extensions` to the generated JVM options.
+
+1. In the TUI, press uppercase `O` and then `Enter` to start the receiver. It listens on `127.0.0.1:4318` by default. Use `--otlp-port` when starting Capy to change the port.
+2. Press `Tab` to view the generated agent options or `w` to save them to `agent-args.txt` in the collection directory. Add them before `-jar` in the target application's JVM command and restart the application. You can use the [local demo target](#local-demo-target-agentapp) to try this workflow.
+3. Run the load test. The TUI shows the top 10 HTTP endpoints from the last 60 seconds ranked by P95, with sample counts, P50, and P99. Press `b` to toggle the web view. It defaults to `http://127.0.0.1:8088` and can be changed with `--otlp-web-port`. The web view refreshes in-memory endpoint, JVM, and pool metrics every two seconds. Capy generates an HTML snapshot every 15 seconds when new data arrives. Press `Esc` to return to the main TUI while collection continues.
+4. Press `r` for a report snapshot or `Enter` to stop collection and generate the final report. The default path is `reports/otlp-*/analysis.html`. Raw traces and metrics are stored as OTLP Protobuf in the same directory. If the web view is enabled, you can still view and download the final report after collection stops.
+
+### What the Report Shows
+
+- **Endpoint latency and SQL.** Compare the typical (P50) and slowest requests for the same endpoint on a shared timeline. The waterfalls show recorded child calls, their duration, captured SQL, and time outside those calls. JDBC bind parameters appear as `?`.
+- **Request thread stacks.** With the extension enabled, waterfalls for synchronous JDK `HttpServer` requests can show stack samples taken outside recorded child calls.
+- **Pool monitoring.** With the extension enabled, see `ThreadPoolExecutor` thread counts, busy and idle states, and current and peak queue depth. Enable `registerMbeans` for HikariCP or Commons Pool2 JMX for Jedis. Connection pool metrics include the connection limit, active and idle connections, and current and peak waiter counts.
+
+To run the receiver from the command line:
+
+```bash
+java -jar target/capy.jar --otlp-receive --out ./reports
+```
 
 ## Features
 
@@ -73,7 +112,7 @@ Terminal-native multi-turn chat supporting multiple concurrent conversations (wi
 Built in pure Java 8 over standard `HttpURLConnection` with zero extra framework dependencies, supporting SSE streaming (including reasoning streams `reasoning_content`) and up to 6 rounds of OpenAI Function Calling ReAct orchestration:
 
 - **Target AI Diagnosis (`I`)**: Automatically collects all non-heap runtime data (process/OS health, risk check, JStack & pools, locks, hot threads, stack diff, GC, network, and VM tuning) for streaming diagnosis, and supports multi-turn follow-up questions with full context retained (follow-ups can also invoke local tools according to the active permission mode).
-- **Multi-Session Terminal AI Chat (`C`)**: Open a persistent terminal chat modal anytime without locking a JVM—ideal for air-gapped or intranet terminals connected to internal OpenAI-compatible endpoints. Start new conversations (`Ctrl+N` / `n`), browse, switch, or delete in-memory history (`Ctrl+L` / `h`, `[`/`]`, or `d`), and export transcripts to Markdown (`w`).
+- **Multi-Session Terminal AI Chat (`C`)**: Open a terminal chat modal anytime without locking a JVM—ideal for air-gapped or intranet terminals connected to internal OpenAI-compatible endpoints. Start new conversations (`Ctrl+N` / `n`), browse, switch, or delete in-memory history (`Ctrl+L` / `h`, `[`/`]`, or `d`), and export transcripts to Markdown (`w`).
 - **Default `Read + Approved Ops` Mode**: Out of the box, read-only tools execute automatically while medium/high-risk ops commands require explicit human confirmation—no manual mode switching needed.
 - **4 Auto-Executed Read-Only Tools**:
   - `list_java_processes`: Lists running local JVMs and resource usage.
@@ -85,24 +124,9 @@ Built in pure Java 8 over standard `HttpURLConnection` with zero extra framework
   - **Tiered Anti-Misclick Confirmation**: **Medium-risk** commands accept `y` (allow) or `n`/`Esc` (deny); **High-risk** commands (`kill`, `rm`, `truncate`, service restarts, `sysctl -w`, `jinfo` flag edits, `jstack -F`, etc.) require typing uppercase `YES` + `Enter`. Denials feed back to the model so it pivots to safer alternatives.
   - **Local Audit Trail**: Every policy block, approval decision, masked command, reason, exit code, and duration is appended to `<exportDir>/capy-ops-audit.log` (default `./reports/capy-ops-audit.log`).
 
-## Requirements
+### Configure an AI Endpoint (Optional)
 
-- **JDK 8+** (for compiling and invoking local `jps` / `jstat` / `jstack` / `jmap`)
-- **Maven 3.x** (required only to build the shaded JAR)
-
-## Quick Start
-
-### 1. Build
-
-```bash
-mvn clean package
-```
-
-This produces the self-contained executable JAR at `target/capy.jar`.
-
-### 2. Configure AI Endpoint (Optional, defaults to DeepSeek)
-
-Create `.env.local` in the repository root (ignored by `.gitignore`):
+For `./start.sh`, create `.env.local` next to the script. The script loads it automatically. The default provider is DeepSeek.
 
 ```bash
 CAPY_AI_URL="https://api.deepseek.com/v1/chat/completions"
@@ -112,25 +136,7 @@ CAPY_AI_MODEL="deepseek-chat"
 
 For intranet deployments, point `CAPY_AI_URL` to your internal OpenAI Chat Completions endpoint (supports base URLs, `/v1`, or full `/v1/chat/completions`). Also supports `OPENAI_BASE_URL` / `OPENAI_API_KEY`, legacy `SYSTOOL_AI_*` environment variables, `-Dcapy.ai.*` system properties, or CLI flags `--ai-url` / `--ai-key` / `--ai-model`.
 
-### 3. Start & Stop
-
-```bash
-# Launch the TUI
-./start.sh
-
-# Gracefully stop from another terminal
-./stop.sh
-```
-
-For deployment, copy `start.sh`, `stop.sh`, and the built `target/capy.jar` to the target machine with the same directory layout. Source code and Maven are not needed to start the application.
-
-Headless CLI examples:
-
-```bash
-java -jar target/capy.jar --inspect <PID>
-java -jar target/capy.jar --inspect-all
-java -jar target/capy.jar --tune
-```
+When starting with `java -jar`, export the variables first or pass JVM properties or CLI flags.
 
 ## Keybindings
 
@@ -141,6 +147,7 @@ java -jar target/capy.jar --tune
 | `Tab` | Toggle list/detail focus (or input/browse mode inside AI modals) |
 | `Enter` | Lock/unlock target process in `[1]`/`[0]`; enter input mode in AI browse view |
 | `I` (uppercase) | Run streaming AI diagnosis (non-heap data) for the target JVM |
+| `O` (uppercase) | Open the telemetry collection window |
 | `C` (uppercase) | Open standalone multi-turn AI chat modal |
 | `n` / `Ctrl+N` | Start a new conversation inside AI chat (keeps history in memory) |
 | `h` / `Ctrl+L` or `[`/`]` | Open conversation history (`d` deletes) or cycle between chat sessions |
@@ -150,7 +157,7 @@ java -jar target/capy.jar --tune
 
 ## Local Demo Target (agentApp)
 
-A standalone zero-dependency Java 8 mock application is included under `agentApp/` (simulating thread pool activity, controlled CPU hotspots, mild lock contention / optional deadlock, Minor GC, and loopback connections) for testing Capy locally:
+The Java 8 demo application under `agentApp/` simulates thread pool activity, CPU hotspots, lock contention, minor GC, and loopback connections. Its HTTP endpoints use an H2 in-memory database.
 
 ```bash
 # Start background mock JVM (listens on 127.0.0.1:18080 by default)
@@ -159,6 +166,37 @@ A standalone zero-dependency Java 8 mock application is included under `agentApp
 # Optional: enable a real deadlock or custom port
 JAVA_OPTS="-Dagent.deadlock=true -Dagent.port=18081" ./agentApp/start.sh
 
-# Stop mock JVM
+# Stop the demo and request loop
 ./agentApp/stop.sh
 ```
+
+To try load test telemetry, press `O` and `Enter` in Capy to start the receiver, then run the following in another terminal:
+
+```bash
+./agentApp/start.sh --with-agent --http-load
+tail -f agentApp/logs/http-load.log
+```
+
+`--with-agent` requires the Java agent and Capy extension. Use it by itself to send HTTP requests manually. `--http-load` continuously calls `/api/fast` and `/api/slow`. It also loads the Java agent and uses the extension if present. The script prints the HTTP address. The agent sends to `http://127.0.0.1:4318` by default. Set `CAPY_OTLP_ENDPOINT` to override it.
+
+Both endpoints return the same order total. `/api/fast` uses one JOIN query. `/api/slow` first fetches the order lines and then fetches individual prices, running five SQL queries in total. The endpoints also include simulated waits, which you can investigate alongside SQL timings and request stacks.
+
+## Screenshots
+
+### Process Discovery & Resource Health (`[1]`)
+
+Lists local JVMs with real-time `CPU%`, average CPU, `RSS`, threads, GC/heap configuration warnings, listening ports, and masked startup commands.
+
+![Process Discovery & Resource Health](./docs/screenshots/process-discovery.jpg)
+
+### Streaming AI Diagnostics (`I`)
+
+Collects non-heap runtime snapshots across process, threads, locks, GC, network, and VM tuning to produce prioritized (`P0`/`P1`/`P2`) recommendations and follow-up guidance.
+
+![Streaming AI Diagnostics](./docs/screenshots/ai-diagnosis.jpg)
+
+### Multi-Turn AI Chat & Tool Harness (`C`)
+
+Terminal-native multi-turn chat with in-memory sessions and history switching that invokes allowlisted tools (such as `list_java_processes`) on demand to verify live host and JVM state.
+
+![Multi-Turn AI Chat & Tool Harness](./docs/screenshots/ai-chat.jpg)
