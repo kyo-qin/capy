@@ -7,6 +7,7 @@ import com.googlecode.lanterna.screen.Screen;
 import com.googlecode.lanterna.screen.TerminalScreen;
 import com.googlecode.lanterna.terminal.DefaultTerminalFactory;
 import com.googlecode.lanterna.terminal.Terminal;
+import com.googlecode.lanterna.terminal.ansi.StreamBasedTerminal;
 import com.capy.ai.AiAgentHarness;
 import com.capy.ai.AiDiagnosisSession;
 import com.capy.ai.AiDiagnosticContextBuilder;
@@ -185,6 +186,10 @@ public class TuiApp {
         Terminal terminal = new DefaultTerminalFactory()
                 .setForceTextTerminal(true)
                 .createTerminal();
+        boolean bracketedPaste = terminal instanceof StreamBasedTerminal;
+        if (bracketedPaste) {
+            BracketedPaste.install(((StreamBasedTerminal) terminal).getInputDecoder());
+        }
         final Screen screen = new TerminalScreen(terminal);
         screen.startScreen();
         screen.setCursorPosition(null);
@@ -194,7 +199,7 @@ public class TuiApp {
             public void run() {
                 running.set(false);
                 try {
-                    screen.stopScreen();
+                    stopScreen(screen, bracketedPaste);
                 } catch (IOException ignored) {
                 } finally {
                     stopOtlpWeb();
@@ -210,9 +215,15 @@ public class TuiApp {
         otlpReportExecutor.scheduleWithFixedDelay(this::refreshOtlpWebReport, 0, 15, TimeUnit.SECONDS);
 
         try {
+            boolean pasteEnabled = false;
             long nextRefresh = 0L;
             long refreshInterval = TimeUnit.MILLISECONDS.toNanos(System.getenv("SSH_CONNECTION") == null ? 100 : 500);
             while (running.get()) {
+                boolean enablePaste = bracketedPaste && isAiPromptModal(state.getActiveModal());
+                if (enablePaste != pasteEnabled) {
+                    BracketedPaste.setEnabled(enablePaste);
+                    pasteEnabled = enablePaste;
+                }
                 boolean resized = screen.doResizeIfNecessary() != null;
                 long now = System.nanoTime();
                 if (resized || now - nextRefresh >= 0L || nextRefresh == 0L) {
@@ -244,11 +255,18 @@ public class TuiApp {
             } catch (IllegalStateException ignored) {
             }
             try {
-                screen.stopScreen();
+                stopScreen(screen, bracketedPaste);
             } finally {
                 shutdownBackgroundWork();
             }
         }
+    }
+
+    private static void stopScreen(Screen screen, boolean bracketedPaste) throws IOException {
+        if (bracketedPaste) {
+            BracketedPaste.setEnabled(false);
+        }
+        screen.stopScreen();
     }
 
     private void shutdownBackgroundWork() {
@@ -440,6 +458,18 @@ public class TuiApp {
     }
 
     private void handleKey(KeyStroke key) {
+        if (key instanceof BracketedPaste.Text) {
+            AppState.ModalType modal = state.getActiveModal();
+            if (!terminalTooSmall && isAiPromptModal(modal) && state.isAiInputFocused()
+                    && !(modal == AppState.ModalType.AI_CHAT && state.isAiChatHistoryView())
+                    && getActivePendingApproval(modal) == null) {
+                state.getAiPromptEditor().insert(((BracketedPaste.Text) key).getValue());
+            }
+            return;
+        }
+        if (key.getKeyType() == KeyType.Unknown) {
+            return;
+        }
         if (key.getKeyType() == KeyType.EOF) {
             running.set(false);
             return;
@@ -1988,6 +2018,10 @@ public class TuiApp {
         }
     }
 
+    private static boolean isAiPromptModal(AppState.ModalType modal) {
+        return modal == AppState.ModalType.AI_CHAT || modal == AppState.ModalType.AI_DIAGNOSIS;
+    }
+
     private void handleAiModalKey(AppState.ModalType modal, KeyStroke key) {
         if (modal == AppState.ModalType.AI_CHAT && state.isAiChatHistoryView()) {
             handleAiChatHistoryKey(key);
@@ -2001,6 +2035,10 @@ public class TuiApp {
         KeyType kt = key.getKeyType();
         if (kt == KeyType.Tab || kt == KeyType.ReverseTab) {
             state.setAiInputFocused(!state.isAiInputFocused());
+            return;
+        }
+        if (state.isAiInputFocused() && kt != KeyType.PageUp && kt != KeyType.PageDown) {
+            handleAiPromptKey(modal, key);
             return;
         }
         if (kt == KeyType.ArrowUp) {
@@ -2019,47 +2057,8 @@ public class TuiApp {
             scrollAiModal(8);
             return;
         }
-        if (!state.isAiInputFocused() && (kt == KeyType.Home || kt == KeyType.End)) {
+        if (kt == KeyType.Home || kt == KeyType.End) {
             scrollAiModal(kt == KeyType.Home ? -state.getAiModalLastMaxScroll() : state.getAiModalLastMaxScroll());
-            return;
-        }
-
-        if (state.isAiInputFocused()) {
-            if (kt == KeyType.Backspace) {
-                String cur = state.getAiInputBuffer();
-                if (!cur.isEmpty()) {
-                    state.setAiInputBuffer(cur.substring(0, cur.length() - 1));
-                }
-                return;
-            }
-            if (kt == KeyType.Enter) {
-                String userText = state.getAiInputBuffer().trim();
-                if (!userText.isEmpty()) {
-                    state.setAiInputBuffer("");
-                    submitAiFollowUpMessage(modal, userText);
-                }
-                return;
-            }
-            if (kt == KeyType.Character && key.getCharacter() != null) {
-                char ch = key.getCharacter();
-                if (key.isCtrlDown()) {
-                    char lowerCtrl = Character.toLowerCase(ch);
-                    if (lowerCtrl == 'u') {
-                        state.setAiInputBuffer("");
-                    } else if (lowerCtrl == 's') {
-                        cancelActiveAiDiagnosis();
-                        state.showToast("已请求停止当前 AI 生成", 2000L);
-                    } else if (lowerCtrl == 'n' && modal == AppState.ModalType.AI_CHAT) {
-                        startNewAiChatSession();
-                    } else if (lowerCtrl == 'l' && modal == AppState.ModalType.AI_CHAT) {
-                        openAiChatHistoryView();
-                    }
-                    return;
-                }
-                if (!key.isAltDown() && ch >= 32 && ch != 127) {
-                    state.setAiInputBuffer(state.getAiInputBuffer() + ch);
-                }
-            }
             return;
         }
 
@@ -2111,6 +2110,75 @@ public class TuiApp {
             stepAiChatSession(1);
         } else if (lower == 'w') {
             exportAiDiagnosisMarkdown(modal);
+        }
+    }
+
+    private void handleAiPromptKey(AppState.ModalType modal, KeyStroke key) {
+        AiPromptEditor editor = state.getAiPromptEditor();
+        switch (key.getKeyType()) {
+            case ArrowLeft:
+                editor.moveLeft();
+                break;
+            case ArrowRight:
+                editor.moveRight();
+                break;
+            case ArrowUp:
+                editor.moveVertically(-1);
+                break;
+            case ArrowDown:
+                editor.moveVertically(1);
+                break;
+            case Home:
+                editor.moveToLineStart();
+                break;
+            case End:
+                editor.moveToLineEnd();
+                break;
+            case Backspace:
+                editor.backspace();
+                break;
+            case Delete:
+                editor.delete();
+                break;
+            case Enter:
+                if (key.isShiftDown() || key.isAltDown()) {
+                    editor.insert("\n");
+                } else {
+                    String userText = editor.getText();
+                    if (!userText.trim().isEmpty()) {
+                        submitAiFollowUpMessage(modal, userText);
+                    }
+                }
+                break;
+            case Character:
+                char ch = key.getCharacter();
+                if (key.isCtrlDown()) {
+                    handleAiPromptShortcut(modal, editor, Character.toLowerCase(ch));
+                } else if (!key.isAltDown() && !Character.isISOControl(ch)) {
+                    editor.insert(String.valueOf(ch));
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void handleAiPromptShortcut(AppState.ModalType modal, AiPromptEditor editor, char key) {
+        if (key == 'g') {
+            editor.insert("\n");
+        } else if (key == 'a') {
+            editor.moveToLineStart();
+        } else if (key == 'e') {
+            editor.moveToLineEnd();
+        } else if (key == 'u') {
+            editor.setText("");
+        } else if (key == 's') {
+            cancelActiveAiDiagnosis();
+            state.showToast("已请求停止当前 AI 生成", 2000L);
+        } else if (key == 'n' && modal == AppState.ModalType.AI_CHAT) {
+            startNewAiChatSession();
+        } else if (key == 'l' && modal == AppState.ModalType.AI_CHAT) {
+            openAiChatHistoryView();
         }
     }
 
@@ -2469,7 +2537,6 @@ public class TuiApp {
     private void submitAiFollowUpMessage(AppState.ModalType modal, String userText) {
         final AiConfig aiConfig = config.getAiConfig();
         if (!aiConfig.isConfigured()) {
-            state.setAiInputBuffer(userText);
             state.showToast("请先在 .env.local / start.sh 中配置 CAPY_AI_KEY / --ai-key", 3000L);
             return;
         }
@@ -2485,7 +2552,6 @@ public class TuiApp {
             }
         }
         if (hasAiWork(session)) {
-            state.setAiInputBuffer(userText);
             state.showToast("该会话已有任务，完成后可继续追问", 2500L);
             return;
         }
@@ -2495,6 +2561,7 @@ public class TuiApp {
         } else {
             session.setSystemPrompt(AiDiagnosticContextBuilder.buildDiagnosisSystemPrompt(state.getAiToolMode()));
         }
+        state.setAiInputBuffer("");
         session.beginUserTurn(userText, "正在等待 AI 流式回复");
         state.setAiModalAutoFollow(true);
         dispatchAsyncSessionStream(session, aiConfig);

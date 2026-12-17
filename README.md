@@ -147,6 +147,7 @@ When starting with `java -jar`, export the variables first or pass JVM propertie
 | `↑` / `↓` or `j` / `k` | Move cursor or scroll details |
 | `Tab` | Toggle list/detail focus (or input/browse mode inside AI modals) |
 | `Enter` | Lock/unlock target process in `[1]`/`[0]`; enter input mode in AI browse view |
+| `Ctrl+G` / `Enter` | Insert a newline or send the prompt while editing an AI message |
 | `z` | Run streaming AI diagnosis (non-heap data) for the target JVM |
 | `o` | Open the telemetry collection window |
 | `t` | Open standalone multi-turn AI chat modal |
@@ -158,6 +159,8 @@ When starting with `java -jar`, export the variables first or pass JVM propertie
 | `y` / `n` / `YES+Enter` | Approve medium-risk (`y`), high-risk (`YES` + `Enter`), or deny (`n`/`Esc`) in approval dock |
 | `s` / `Ctrl+S` / `r` / `w` / `f` | In AI modal: stop stream/command / retry / export Markdown / toggle auto-follow |
 | `r` / `e` / `?` / `q` | Refresh / Export HTML / Help / Quit |
+
+In the AI input box, use the arrow keys and `Home` / `End` to move the cursor. Terminals with bracketed paste insert multiline text into the draft. Press `Enter` to send it.
 
 The terminal requires at least 60 columns and 18 rows. Use `Tab` to switch between available list and detail panes on narrow screens. Set `NO_COLOR=1` for no color. Set `CAPY_TUI_COLOR` to `none`, `16`, `256`, or `truecolor` to override the detected color depth.
 

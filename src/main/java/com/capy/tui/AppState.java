@@ -179,7 +179,7 @@ public class AppState {
     private volatile int activeAiChatSessionIndex = -1;
     private volatile boolean aiChatHistoryView = false;
     private volatile int aiChatHistoryCursor = 0;
-    private volatile String aiInputBuffer = "";
+    private final AiPromptEditor aiPromptEditor = new AiPromptEditor();
     private volatile String aiApprovalInputBuffer = "";
     private volatile boolean aiInputFocused = false;
     private volatile int aiModalScroll = 0;
@@ -1135,11 +1135,15 @@ public class AppState {
     }
 
     public String getAiInputBuffer() {
-        return aiInputBuffer;
+        return aiPromptEditor.getText();
     }
 
     public void setAiInputBuffer(String aiInputBuffer) {
-        this.aiInputBuffer = aiInputBuffer == null ? "" : aiInputBuffer;
+        aiPromptEditor.setText(aiInputBuffer);
+    }
+
+    public AiPromptEditor getAiPromptEditor() {
+        return aiPromptEditor;
     }
 
     public String getAiApprovalInputBuffer() {

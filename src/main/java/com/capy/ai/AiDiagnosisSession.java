@@ -449,11 +449,10 @@ public class AiDiagnosisSession {
         this.errorMessage = "";
         this.status = Status.STREAMING;
         this.statusMessage = statusMsg == null ? "正在接收 AI 流式回复" : statusMsg;
-        String trimmed = userText.trim();
         if (this.title.isEmpty()) {
-            this.title = deriveSessionTitle(trimmed);
+            this.title = deriveSessionTitle(userText.trim());
         }
-        this.history.add(new AiChatMessage(AiChatMessage.Role.USER, trimmed));
+        this.history.add(new AiChatMessage(AiChatMessage.Role.USER, userText));
         this.promptChars = computeTotalRequestCharsLocked();
     }
 

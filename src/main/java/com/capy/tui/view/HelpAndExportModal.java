@@ -51,6 +51,7 @@ public final class HelpAndExportModal {
                     "遥测  Enter 启停  v Agent 参数  a 提交 AI 分析  Esc 返回",
                     "任务  x 取消所选任务  Esc 返回",
                     "AI 弹窗  : 默认只读自动+中高危人工审批(y/YES确认) | n 新会话 | h 历史 | w 导出MD | s 停止",
+                    "AI 输入  方向键移动光标  Ctrl+G 换行  Enter 发送  Tab 浏览",
                     "[0]容量调优: 评估各VM堆/GC/Meta参数并给推荐值 | Enter 锁定/取消锁定目标",
                     "[1]应用发现: Enter 锁定/取消锁定目标 | s 切换排序(CPU/均CPU/MEM/PID) | / 过滤",
                     "[2]一键体检: r 重新扫描全维度风险 | Enter 直达选中风险对应视图",

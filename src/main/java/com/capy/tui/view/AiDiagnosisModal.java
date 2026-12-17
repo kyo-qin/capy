@@ -128,7 +128,11 @@ public final class AiDiagnosisModal {
 
         PendingToolApproval pending = snap == null ? null : snap.getPendingApproval();
         boolean awaitingApproval = pending != null && !pending.isResolved();
-        int bottomReserveRows = awaitingApproval ? 7 : 4;
+        boolean inputFocused = state.isAiInputFocused();
+        String inputRaw = state.getAiInputBuffer();
+        String[] inputLines = inputFocused && !awaitingApproval ? inputRaw.split("\n", -1) : null;
+        int inputRows = inputLines == null ? 1 : Math.min(inputLines.length, 4);
+        int bottomReserveRows = awaitingApproval ? 7 : inputRows + 3;
 
         // 中部正文区域（根据是否处于审批挂起动态预留底部区域）
         int contentY = y + 4;
@@ -171,20 +175,15 @@ public final class AiDiagnosisModal {
             return;
         }
 
-        // 底部输入区域：分隔线 + 输入行 + 快捷键提示
-        int sepY = y + boxH - 4;
-        int inputY = y + boxH - 3;
+        // 底部输入区域：分隔线 + 输入框 + 快捷键提示
         int footerY = y + boxH - 2;
+        int inputY = footerY - inputRows;
+        int sepY = inputY - 1;
 
         canvas.drawText(innerX, sepY, repeatChar('─', innerW), Theme.FG_BORDER, Theme.BG_MODAL, innerW, false);
 
-        boolean inputFocused = state.isAiInputFocused();
-        String inputRaw = state.getAiInputBuffer();
         if (inputFocused) {
-            int maxInputCols = Math.max(4, innerW - 4);
-            String visibleTail = tailToDisplayWidth(inputRaw, maxInputCols);
-            canvas.drawPaddedText(innerX, inputY, "> " + visibleTail + "█",
-                    Theme.FG_PRIMARY, Theme.BG_SELECTED, innerW, true);
+            renderPrompt(canvas, innerX, inputY, innerW, inputRows, inputLines, state.getAiPromptEditor().getCursor());
         } else if (!inputRaw.isEmpty()) {
             int maxInputCols = Math.max(4, innerW - 4);
             String visibleTail = tailToDisplayWidth(inputRaw, maxInputCols);
@@ -197,14 +196,52 @@ public final class AiDiagnosisModal {
             canvas.drawPaddedText(innerX, inputY, placeholder, Theme.FG_MUTED, Theme.BG_BASE, innerW, false);
         }
 
-        String footer = inputFocused ? "Enter 发送  Tab 浏览  Ctrl+P 菜单  Esc 返回"
+        String footer = inputFocused ? "Enter 发送  Ctrl+G 换行  Tab 浏览  Esc 返回"
                 : "↑/↓ 滚动  Tab 输入  u 任务  m 菜单  Esc 返回";
+        if (inputFocused && innerW >= 66) {
+            footer += "  Ctrl+P 菜单";
+        }
         if (innerW >= 95) {
-            footer = inputFocused && isFreeChat ? footer + "  Ctrl+N 新会话  Ctrl+L 历史"
+            footer = inputFocused && isFreeChat && innerW >= 104 ? footer + "  Ctrl+N 新会话  Ctrl+L 历史"
                     : !inputFocused && isFreeChat ? footer + "  n 新会话  h 历史"
                     : !inputFocused ? footer + "  w 保存" : footer;
         }
         canvas.drawText(innerX, footerY, footer, Theme.FG_MUTED, Theme.BG_MODAL, innerW, false);
+    }
+
+    private static void renderPrompt(RenderCanvas canvas, int x, int y, int width, int rows,
+                                     String[] lines, int cursor) {
+        int cursorLine = 0;
+        int cursorIndex = cursor;
+        while (cursorIndex > lines[cursorLine].length()) {
+            cursorIndex -= lines[cursorLine].length() + 1;
+            cursorLine++;
+        }
+        int startLine = Math.max(0, cursorLine - rows + 1);
+        int textWidth = width - 2;
+        for (int row = 0; row < rows; row++) {
+            int line = startLine + row;
+            String text = lines[line];
+            if (line != cursorLine) {
+                canvas.drawText(x + 2, y + row, text, Theme.FG_PRIMARY, Theme.BG_MODAL, textWidth, false);
+                continue;
+            }
+            String before = DisplayWidthUtils.sanitizeForTerminal(text.substring(0, cursorIndex));
+            String left = tailToDisplayWidth(before, textWidth - 2);
+            String right = DisplayWidthUtils.sanitizeForTerminal(text.substring(cursorIndex));
+            String caret = right.isEmpty() ? " " : right.substring(0, right.offsetByCodePoints(0, 1));
+            String prefix = left.length() < before.length() ? "< " : "> ";
+            canvas.drawText(x, y + row, prefix, Theme.FG_ACCENT, Theme.BG_MODAL, 2, true);
+            canvas.drawText(x + 2, y + row, left + right, Theme.FG_PRIMARY, Theme.BG_MODAL, textWidth, false);
+            canvas.drawText(x + 2 + DisplayWidthUtils.displayWidth(left), y + row, caret,
+                    Theme.FG_PRIMARY, Theme.BG_SELECTED, 2, true);
+        }
+        if (lines.length > rows) {
+            String position = " [" + (startLine + 1) + "-" + (startLine + rows) + "/" + lines.length + "]";
+            int positionWidth = DisplayWidthUtils.displayWidth(position);
+            canvas.drawText(x + width - positionWidth, y - 1, position,
+                    Theme.FG_MUTED, Theme.BG_MODAL, positionWidth, false);
+        }
     }
 
     private static void renderApprovalDock(
@@ -396,13 +433,14 @@ public final class AiDiagnosisModal {
         }
         int used = 0;
         int startIdx = clean.length();
-        for (int i = clean.length() - 1; i >= 0; i--) {
-            int cw = DisplayWidthUtils.charWidth(clean.charAt(i));
+        while (startIdx > 0) {
+            int previous = clean.offsetByCodePoints(startIdx, -1);
+            int cw = DisplayWidthUtils.displayWidth(clean.substring(previous, startIdx));
             if (used + cw > maxCols) {
                 break;
             }
             used += cw;
-            startIdx = i;
+            startIdx = previous;
         }
         return clean.substring(startIdx);
     }
