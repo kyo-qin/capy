@@ -34,7 +34,7 @@ public final class HostTuningView {
 
         HostResourceSnapshot host = report.getHostResource();
         int topH = 6;
-        canvas.drawBox(x, y, w, topH, "宿主机资源与多 VM 容量总览", false);
+        canvas.drawPanel(x, y, w, topH, "宿主机资源与多 VM 容量总览", false);
 
         String hostLine = "宿主机: 有效内存 "
                 + (host == null ? "-" : FormatUtils.formatKb(host.getEffectiveMemLimitKb()))
@@ -67,9 +67,9 @@ public final class HostTuningView {
                 report.getHostLevelAdvices().isEmpty() ? Theme.FG_MUTED : Theme.FG_WARN,
                 Theme.BG_BASE, w - 4, false);
 
-        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(x, y + topH, w, h - topH);
+        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(canvas, x, y + topH, w, h - topH, state.isDetailFocus());
         List<VmTuningEvaluation> list = report.getVmEvaluations();
-        canvas.drawBox(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
+        canvas.drawPanel(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
                 "本机 Java VM 参数评估 (" + list.size() + ")", !state.isDetailFocus());
         int innerX = layout.leftX + 1;
         int innerW = layout.leftW - 2;
@@ -96,11 +96,11 @@ public final class HostTuningView {
                 TextColor fg = ev.getCriticalCount() > 0 ? Theme.FG_DANGER
                         : (ev.getWarningCount() > 0 ? Theme.FG_WARN : Theme.FG_SUCCESS);
                 canvas.drawPaddedText(innerX, layout.leftY + 1 + i, line, fg,
-                        sel ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
+                        sel && !state.isDetailFocus() ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
             }
         }
 
-        canvas.drawBox(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "参数分析与调整建议", state.isDetailFocus());
+        canvas.drawPanel(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "参数分析与调整建议", state.isDetailFocus());
         if (!list.isEmpty()) {
             VmTuningEvaluation selEv = list.get(Math.min(state.getTuningCursor(), list.size() - 1));
             List<String> lines = new ArrayList<String>();
@@ -128,8 +128,11 @@ public final class HostTuningView {
             lines.add("");
             lines.add("=== 推荐启动参数组合 ===");
             lines.add("  " + selEv.getRecommendedJvmArgs());
-            canvas.drawWrappedLines(layout.rightX + 2, layout.rightY + 1, layout.rightW - 4, layout.rightH - 2,
+            int limit = canvas.drawWrappedLines(layout.rightX + 2, layout.rightY + 1, layout.rightW - 4, layout.rightH - 2,
                     lines, state.getTuningDetailScroll(), Theme.FG_NORMAL);
+            if (state.isDetailFocus() && state.getTuningDetailScroll() > limit) {
+                state.setTuningDetailScroll(limit);
+            }
         }
     }
 }

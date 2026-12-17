@@ -32,7 +32,7 @@ public final class HotThreadView {
             return;
         }
 
-        canvas.drawBox(x, y, w, 4, "CPU 热点采样概览", false);
+        canvas.drawPanel(x, y, w, 4, "CPU 热点采样概览", false);
         canvas.drawText(x + 2, y + 1,
                 "数据源: " + report.getSourceDescription() + " | 采样窗口: " + report.getSampleWindowMs() + "ms",
                 Theme.FG_ACCENT, Theme.BG_BASE, w - 4, true);
@@ -41,9 +41,9 @@ public final class HotThreadView {
                 : report.getNote();
         canvas.drawText(x + 2, y + 2, subInfo, Theme.FG_MUTED, Theme.BG_BASE, w - 4, false);
 
-        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(x, y + 4, w, h - 4);
+        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(canvas, x, y + 4, w, h - 4, state.isDetailFocus());
         List<HotThreadItem> threads = report.getHotThreads();
-        canvas.drawBox(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
+        canvas.drawPanel(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
                 "热点线程排行 (" + threads.size() + ")", !state.isDetailFocus());
 
         int innerX = layout.leftX + 1;
@@ -71,11 +71,11 @@ public final class HotThreadView {
                 TextColor fg = item.getCpuPercent() >= 80.0 ? Theme.FG_DANGER
                         : (item.getCpuPercent() >= 40.0 ? Theme.FG_WARN : Theme.FG_NORMAL);
                 canvas.drawPaddedText(innerX, layout.leftY + 1 + i, text, fg,
-                        sel ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
+                        sel && !state.isDetailFocus() ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
             }
         }
 
-        canvas.drawBox(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "线程堆栈与热点方法", state.isDetailFocus());
+        canvas.drawPanel(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "线程堆栈与热点方法", state.isDetailFocus());
         List<String> lines = new ArrayList<String>();
         if (!threads.isEmpty()) {
             HotThreadItem sel = threads.get(Math.min(state.getHotCursor(), threads.size() - 1));
@@ -96,7 +96,10 @@ public final class HotThreadView {
                         + FormatUtils.formatPercent(hm.getPercentage()) + "] " + hm.getMethodSignature());
             }
         }
-        canvas.drawWrappedLines(layout.rightX + 2, layout.rightY + 1, layout.rightW - 4, layout.rightH - 2,
+        int limit = canvas.drawWrappedLines(layout.rightX + 2, layout.rightY + 1, layout.rightW - 4, layout.rightH - 2,
                 lines, state.getHotDetailScroll(), Theme.FG_NORMAL);
+        if (state.isDetailFocus() && state.getHotDetailScroll() > limit) {
+            state.setHotDetailScroll(limit);
+        }
     }
 }

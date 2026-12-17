@@ -30,7 +30,7 @@ public final class HeapHistogramView {
         HeapHistogramSnapshot snap = state.getHeapSnapshot();
         HeapDiffResult diff = state.getHeapDiffResult();
 
-        canvas.drawBox(x, y, w, 4, "堆对象直方图（手动安全采集，不触发 Full GC）", false);
+        canvas.drawPanel(x, y, w, 4, "堆对象直方图（手动安全采集，不触发 Full GC）", false);
         if (snap == null) {
             canvas.drawText(x + 2, y + 1,
                     "未采集直方图。为保护业务不引入 STW，本页不会自动采样。",
@@ -55,7 +55,7 @@ public final class HeapHistogramView {
 
         int bodyY = y + 4;
         int bodyH = Math.max(4, h - 4);
-        canvas.drawBox(x, bodyY, w, bodyH,
+        canvas.drawPanel(x, bodyY, w, bodyH,
                 state.isHeapDiffSubView() ? "内存增长 Diff 排行" : "堆对象占用排行", true);
         int innerX = x + 1;
         int innerW = w - 2;

@@ -31,7 +31,7 @@ public final class GcMonitorView {
 
         // 顶部状态与内存区进度条面板
         int topH = 8;
-        canvas.drawBox(x, y, w, topH,
+        canvas.drawPanel(x, y, w, topH,
                 "GC 实时监控 [" + (state.isGcRecording() ? "后台录制中" : "已暂停") + "] "
                         + (state.getGcSourceDescription().isEmpty() ? "" : "(" + state.getGcSourceDescription() + ")"),
                 false);
@@ -80,7 +80,7 @@ public final class GcMonitorView {
         // 下方历史样本表格
         int tableY = y + topH;
         int tableH = Math.max(4, h - topH);
-        canvas.drawBox(x, tableY, w, tableH, "采样历史记录 (最近 " + samples.size() + " 点)", true);
+        canvas.drawPanel(x, tableY, w, tableH, "采样历史记录 (最近 " + samples.size() + " 点)", true);
         int innerX = x + 1;
         int innerW = w - 2;
         String hdr = formatGcRow("时间", "S0%", "S1%", "Eden%", "Old%", "Meta%", "YGC", "YGCT", "FGC", "FGCT", "GCT", innerW);

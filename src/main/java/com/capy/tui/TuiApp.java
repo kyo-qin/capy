@@ -53,9 +53,9 @@ import com.capy.tui.view.ProcessListView;
 import com.capy.tui.view.RiskInspectionView;
 import com.capy.tui.view.StackDiffView;
 import com.capy.tui.view.ViewUtils;
+import com.capy.tui.view.WorkspaceOverlay;
 import com.capy.util.DisplayWidthUtils;
 import com.capy.util.FormatUtils;
-import com.capy.util.OsDetector;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -73,12 +73,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 /**
  * Lanterna 双缓冲纯终端 TUI 主应用（非阻塞事件循环 + 后台异步采集与 GC 持续录制）。
  */
 public class TuiApp {
+
+    private static final int MIN_WIDTH = 60;
+    private static final int MIN_HEIGHT = 18;
 
     private final AppConfig config;
     private final AppState state;
@@ -86,15 +91,65 @@ public class TuiApp {
     private final ExecutorService workerPool;
     private final ExecutorService aiExecutor;
     private final ScheduledExecutorService otlpReportExecutor = Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService otlpAiExecutor = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "capy-otlp-ai");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private volatile long otlpAiStartMs = 0L;
+    private final AtomicReference<OpenAiChatStreamClient.StreamHandle> activeOtlpAiHandle =
+            new AtomicReference<OpenAiChatStreamClient.StreamHandle>();
     private final ScheduledExecutorService gcScheduler;
     private final OpenAiChatStreamClient aiClient = new OpenAiChatStreamClient();
     private final AiAgentHarness aiAgentHarness;
-    private final AtomicReference<OpenAiChatStreamClient.StreamHandle> activeAiHandle =
-            new AtomicReference<OpenAiChatStreamClient.StreamHandle>();
+    private final List<AiWork> aiWork = new ArrayList<AiWork>();
+    private final AtomicInteger pendingResourcePid = new AtomicInteger(-1);
+    private final AtomicBoolean otlpTransition = new AtomicBoolean();
+    private final AtomicReference<TuiTasks.Task> otlpAiTask = new AtomicReference<TuiTasks.Task>();
     private final AtomicBoolean running = new AtomicBoolean(true);
     private volatile OtlpWebServer otlpWebServer;
     private OtlpReceiver lastReportCapture;
     private long lastReportRevision;
+    private boolean terminalTooSmall;
+    private int riskDrillTab = -1;
+
+    private static final class InspectionInputs {
+        private final Integer port;
+        private final ThreadDumpSnapshot threadDump;
+        private final com.capy.model.HotThreadReport hotThreads;
+        private final List<ThreadDumpSnapshot> stackFrames;
+        private final List<com.capy.model.GcSamplePoint> gcSamples;
+        private final String gcSource;
+        private final NetworkAnalysisResult network;
+        private final HeapHistogramSnapshot heap;
+        private final HeapDiffResult heapDiff;
+
+        private InspectionInputs(AppState state, boolean includeHeap) {
+            port = state.getManualPort();
+            threadDump = state.getThreadDump();
+            hotThreads = state.getHotThreadReport();
+            stackFrames = state.getDiffPoolCopy();
+            gcSamples = state.getGcSamplesCopy();
+            gcSource = state.getGcSourceDescription();
+            network = state.getNetworkResult();
+            heap = includeHeap ? state.getHeapSnapshot() : null;
+            heapDiff = includeHeap ? state.getHeapDiffResult() : null;
+        }
+    }
+
+    private static final class AiWork {
+        private final AiDiagnosisSession session;
+        private TuiTasks.Task task;
+
+        private AiWork(AiDiagnosisSession session) {
+            this.session = session;
+        }
+    }
+
+    @FunctionalInterface
+    private interface AiAction {
+        void run(TuiTasks.Task task) throws IOException;
+    }
 
     public TuiApp(AppConfig config) {
         this.config = config == null ? AppConfig.defaults() : config;
@@ -124,6 +179,9 @@ public class TuiApp {
     }
 
     public void run() throws IOException {
+        if ("dumb".equals(System.getenv("TERM")) || System.console() == null) {
+            throw new IOException("交互界面需要终端。可用 --help 查看非交互命令。");
+        }
         Terminal terminal = new DefaultTerminalFactory()
                 .setForceTextTerminal(true)
                 .createTerminal();
@@ -152,9 +210,15 @@ public class TuiApp {
         otlpReportExecutor.scheduleWithFixedDelay(this::refreshOtlpWebReport, 0, 15, TimeUnit.SECONDS);
 
         try {
+            long nextRefresh = 0L;
+            long refreshInterval = TimeUnit.MILLISECONDS.toNanos(System.getenv("SSH_CONNECTION") == null ? 100 : 500);
             while (running.get()) {
-                screen.doResizeIfNecessary();
-                renderFrame(screen);
+                boolean resized = screen.doResizeIfNecessary() != null;
+                long now = System.nanoTime();
+                if (resized || now - nextRefresh >= 0L || nextRefresh == 0L) {
+                    renderFrame(screen);
+                    nextRefresh = now + refreshInterval;
+                }
 
                 KeyStroke key = screen.pollInput();
                 if (key == null) {
@@ -172,20 +236,40 @@ public class TuiApp {
                 while (running.get() && (extra = screen.pollInput()) != null) {
                     handleKey(extra);
                 }
+                nextRefresh = 0L;
             }
         } finally {
-            stopOtlpWeb();
-            finishOtlpCapture();
-            otlpReportExecutor.shutdown();
-            cancelActiveAiDiagnosis();
-            gcScheduler.shutdownNow();
-            aiExecutor.shutdownNow();
-            workerPool.shutdownNow();
             try {
                 Runtime.getRuntime().removeShutdownHook(shutdownHook);
             } catch (IllegalStateException ignored) {
             }
-            screen.stopScreen();
+            try {
+                screen.stopScreen();
+            } finally {
+                shutdownBackgroundWork();
+            }
+        }
+    }
+
+    private void shutdownBackgroundWork() {
+        running.set(false);
+        cancelAllAi();
+        gcScheduler.shutdownNow();
+        aiExecutor.shutdownNow();
+        workerPool.shutdownNow();
+        stopOtlpWeb();
+        finishOtlpCapture();
+        cancelOtlpAiAnalysis();
+        otlpAiExecutor.shutdown();
+        try {
+            if (activeOtlpAiHandle.get() != null) {
+                otlpAiExecutor.awaitTermination(15L, TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            otlpAiExecutor.shutdownNow();
+            otlpReportExecutor.shutdown();
         }
     }
 
@@ -196,48 +280,43 @@ public class TuiApp {
         int w = canvas.getWidth();
         int h = canvas.getHeight();
         canvas.fillRect(0, 0, w, h, Theme.BG_BASE);
-        if (w < 20 || h < 8) {
+        if (w < MIN_WIDTH || h < MIN_HEIGHT) {
             canvas.drawText(0, 0, "终端窗口过小，请放大窗口", Theme.FG_WARN, Theme.BG_BASE, w, true);
+            canvas.drawText(0, 2, "当前 " + w + "x" + h + "，至少需要 "
+                    + MIN_WIDTH + "x" + MIN_HEIGHT, Theme.FG_PRIMARY, Theme.BG_BASE, w, false);
+            canvas.drawText(0, h - 1, "q 退出", Theme.FG_ACCENT, Theme.BG_BASE, w, false);
             return;
         }
 
         // 第 0 行：顶栏状态
         canvas.fillRect(0, 0, w, 1, Theme.BG_HEADER);
         JavaProcessInfo proc = state.getSelectedProcess();
-        String prefix = " Capy 终端诊断台 | ";
+        String prefix = " Capy  " + AppState.TAB_TITLES[state.getActiveTab()] + "  |  ";
         String targetStr = proc == null
                 ? "[未锁定目标]"
-                : ("★ 已锁定 PID:" + proc.getPid() + " " + proc.getAppName()
-                + " CPU:" + FormatUtils.formatPercent(proc.getCpuPercent())
-                + " RSS:" + FormatUtils.formatKb(proc.getRssKb()));
-        String badges = (state.isReadOnlyMode() ? " [只读降级模式]" : "")
-                + (state.isGcRecording() ? " [GC录制中]" : "");
-        String statusText = proc == null ? targetStr : (targetStr + badges);
-        OtlpReceiver receiver = state.getOtlpReceiver();
-        if (receiver != null && receiver.isRunning()) {
-            statusText = "[遥测采集中] " + statusText;
-        }
-        String topRight = OsDetector.getOsType().getDisplayName() + " " + OsDetector.getOsArch() + " ";
-        int rightW = Math.min(20, DisplayWidthUtils.displayWidth(topRight));
-        int maxLeftW = Math.max(1, w - rightW - 1);
+                : ("已锁定 PID:" + proc.getPid() + " " + proc.getAppName());
         int prefixW = DisplayWidthUtils.displayWidth(prefix);
-        canvas.drawText(0, 0, prefix, Theme.FG_PRIMARY, Theme.BG_HEADER, maxLeftW, true);
-        int remainW = maxLeftW - prefixW;
-        if (remainW > 0) {
-            canvas.drawText(prefixW, 0, statusText,
-                    proc == null ? Theme.FG_MUTED : Theme.FG_SUCCESS,
-                    Theme.BG_HEADER, remainW, proc != null);
-        }
-        if (w > rightW + 4) {
-            canvas.drawText(w - rightW, 0, topRight, Theme.FG_ACCENT, Theme.BG_HEADER, rightW, false);
+        canvas.drawText(0, 0, prefix, Theme.FG_PRIMARY, Theme.BG_HEADER, w, true);
+        canvas.drawText(prefixW, 0, targetStr, Theme.FG_PRIMARY, Theme.BG_HEADER, w - prefixW, false);
+
+        AppState.ModalType modal = state.getActiveModal();
+        if (modal != AppState.ModalType.NONE) {
+            if (modal == AppState.ModalType.TASKS || modal == AppState.ModalType.COMMANDS) {
+                WorkspaceOverlay.render(canvas, state);
+            } else {
+                HelpAndExportModal.render(canvas, state);
+            }
+            if (modal == AppState.ModalType.AI_DIAGNOSIS || modal == AppState.ModalType.AI_CHAT) {
+                canvas.drawText(1, h - 1, state.getActiveToast(), Theme.FG_PRIMARY, Theme.BG_BASE, w - 2, false);
+            }
+            return;
         }
 
         // 第 1 行：10 个标签页导航栏（宽屏全部平铺，窄屏自动平移保证当前选中标签完整可见）
         renderTabBar(canvas, state.getActiveTab(), w);
 
-        // 中部主内容区 (第 2 行 至 h-2)
         int bodyY = 2;
-        int bodyH = Math.max(4, h - 3);
+        int bodyH = h - 4;
         int tab = state.getActiveTab();
         if (tab == 0) {
             ProcessListView.render(canvas, state, 0, bodyY, w, bodyH);
@@ -261,23 +340,40 @@ public class TuiApp {
             HostTuningView.render(canvas, state, 0, bodyY, w, bodyH);
         }
 
-        // 底部第 h-1 行：快捷键提示 + 加载中 / Toast 状态
-        int footerY = h - 1;
-        canvas.fillRect(0, footerY, w, 1, Theme.BG_HEADER);
-        String toast = state.getActiveToast();
-        if (!toast.isEmpty()) {
-            canvas.drawPaddedText(0, footerY, " " + toast, Theme.FG_SUCCESS, Theme.BG_TOAST, w, true);
-        } else if (state.isBusyLoading()) {
-            canvas.drawPaddedText(0, footerY, " [采集中] " + state.getBusyLabel() + " ...",
-                    Theme.FG_WARN, Theme.BG_HEADER, w, true);
-        } else {
-            canvas.drawText(0, footerY,
-                    " ←/→或0-9:切页  O:遥测  r:刷新  e:导出  I:AI诊断  C:AI对话  ?:帮助  q:退出",
-                    Theme.FG_MUTED, Theme.BG_HEADER, w, false);
-        }
+        renderFooter(canvas, state, w, h);
+    }
 
-        // 浮层弹窗
-        HelpAndExportModal.render(canvas, state);
+    private static void renderFooter(RenderCanvas canvas, AppState state, int w, int h) {
+        OtlpReceiver receiver = state.getOtlpReceiver();
+        String context = (state.isReadOnlyMode() ? "只读  " : "")
+                + (state.isGcRecording() ? "GC 录制中  " : "")
+                + (receiver != null && receiver.isRunning() ? "遥测采集中  " : "");
+        TuiTasks.Task task = state.getTasks().primary();
+        String toast = state.getActiveToast();
+        canvas.fillRect(0, h - 2, w, 2, Theme.BG_HEADER);
+        if (!toast.isEmpty()) {
+            canvas.drawText(1, h - 2, context + toast, Theme.FG_PRIMARY, Theme.BG_HEADER, w - 2, false);
+        } else if (task != null) {
+            String detail = task.getDetail();
+            canvas.drawText(1, h - 2, context + task.getSummary() + (detail.isEmpty() ? "" : "  " + detail),
+                    WorkspaceOverlay.statusColor(task.getStatus()), Theme.BG_HEADER, w - 2, false);
+        } else {
+            canvas.drawText(1, h - 2, context + "就绪", Theme.FG_MUTED, Theme.BG_HEADER, w - 2, false);
+        }
+        String global = "o 遥测  u 任务  m 菜单  q 退出";
+        int globalX = w - DisplayWidthUtils.displayWidth(global) - 1;
+        String local = state.isDetailFocus() ? "Tab 列表  r 刷新"
+                : state.supportsDetailFocus() ? "Tab 详情  r 刷新" : "r 刷新";
+        if (w >= 80 && state.getActiveTab() == 2) {
+            local = "v 线程池  / 过滤  " + local;
+        }
+        if (state.getActiveTab() == 0) {
+            JavaProcessInfo focused = state.getFocusedProcess();
+            boolean locked = focused != null && state.isTargetLocked(focused.getPid());
+            local = (locked ? "Enter 解锁  " : "Enter 锁定  ") + (w >= 80 ? "/ 过滤  " : "") + local;
+        }
+        canvas.drawText(1, h - 1, local, Theme.FG_PRIMARY, Theme.BG_HEADER, globalX - 2, false);
+        canvas.drawText(globalX, h - 1, global, Theme.FG_ACCENT, Theme.BG_HEADER, w - globalX, false);
     }
 
     public static int nextTabIndex(int current, int delta) {
@@ -310,14 +406,14 @@ public class TuiApp {
 
         int tabX = 0;
         if (startIdx > 0) {
-            canvas.drawText(0, 1, "‹", Theme.FG_ACCENT, Theme.BG_BASE, 1, true);
+            canvas.drawText(0, 1, "<", Theme.FG_ACCENT, Theme.BG_BASE, 1, true);
             tabX = 2;
         }
 
         int lastDrawn = startIdx - 1;
         for (int i = startIdx; i < n && tabX < w; i++) {
             int avail = w - tabX - (i < n - 1 ? 2 : 0);
-            if (avail <= 0) {
+            if (avail <= 0 || widths[i] > avail) {
                 break;
             }
             boolean active = (i == activeTab);
@@ -330,12 +426,13 @@ public class TuiApp {
         }
 
         if (lastDrawn < n - 1 && w >= 2) {
-            canvas.drawText(w - 1, 1, "›", Theme.FG_ACCENT, Theme.BG_BASE, 1, true);
+            canvas.drawText(w - 1, 1, ">", Theme.FG_ACCENT, Theme.BG_BASE, 1, true);
         }
     }
 
     private void renderFrame(Screen screen) throws IOException {
         TerminalSize size = screen.getTerminalSize();
+        terminalTooSmall = size.getColumns() < MIN_WIDTH || size.getRows() < MIN_HEIGHT;
         RenderCanvas canvas = new RenderCanvas(
                 screen.newTextGraphics(), size.getColumns(), size.getRows());
         renderToCanvas(canvas, state);
@@ -353,14 +450,32 @@ public class TuiApp {
             return;
         }
 
+        if (terminalTooSmall) {
+            if (key.getKeyType() == KeyType.Character && Character.toLowerCase(key.getCharacter()) == 'q') {
+                running.set(false);
+            }
+            return;
+        }
         if (state.getActiveModal() != AppState.ModalType.NONE) {
             handleModalKey(key);
             return;
         }
 
         KeyType kt = key.getKeyType();
-        if (kt == KeyType.Tab) {
+        if (kt == KeyType.Tab || kt == KeyType.ReverseTab) {
             state.setDetailFocus(!state.isDetailFocus());
+            return;
+        }
+        if (kt == KeyType.Escape && state.isDetailFocus()) {
+            state.setDetailFocus(false);
+            return;
+        }
+        if (kt == KeyType.Escape && riskDrillTab == state.getActiveTab()) {
+            switchToTab(1);
+            return;
+        }
+        if (kt == KeyType.F1) {
+            state.openUtility(AppState.ModalType.HELP);
             return;
         }
         if (kt == KeyType.ArrowLeft) {
@@ -385,6 +500,10 @@ public class TuiApp {
         }
         if (kt == KeyType.PageDown) {
             moveCursor(8);
+            return;
+        }
+        if (kt == KeyType.Home || kt == KeyType.End) {
+            moveCursor(kt == KeyType.Home ? -1000000 : 1000000);
             return;
         }
         if (kt == KeyType.Enter) {
@@ -412,19 +531,19 @@ public class TuiApp {
             switchToTab(nextTabIndex(state.getActiveTab(), 1));
             return;
         }
-        if (ch == 'I') {
+        char lower = Character.toLowerCase(ch);
+        if (lower == 'z' || ch == 'I') {
             openAiDiagnosisForCurrentTarget();
             return;
         }
-        if (ch == 'C') {
+        if (lower == 't' || ch == 'C') {
             openAiFreeChat();
             return;
         }
-        if (ch == 'O') {
+        if (lower == 'o') {
             state.setActiveModal(AppState.ModalType.OTLP_CAPTURE);
             return;
         }
-        char lower = Character.toLowerCase(ch);
         if (lower == 'h') {
             switchToTab(nextTabIndex(state.getActiveTab(), -1));
             return;
@@ -445,8 +564,9 @@ public class TuiApp {
             running.set(false);
             return;
         }
-        if (ch == '?') {
-            state.setActiveModal(AppState.ModalType.HELP);
+        if (ch == '?' || lower == 'm' || lower == 'u' || (key.isCtrlDown() && lower == 'p')) {
+            state.openUtility(ch == '?' ? AppState.ModalType.HELP
+                    : lower == 'u' ? AppState.ModalType.TASKS : AppState.ModalType.COMMANDS);
             return;
         }
         if (lower == 'e') {
@@ -470,7 +590,21 @@ public class TuiApp {
     private void handleModalKey(KeyStroke key) {
         AppState.ModalType modal = state.getActiveModal();
         KeyType kt = key.getKeyType();
+        if (modal == AppState.ModalType.COMMANDS || modal == AppState.ModalType.TASKS
+                || modal == AppState.ModalType.HELP) {
+            handleUtilityKey(modal, key);
+            return;
+        }
         if (kt == KeyType.Escape) {
+            if (modal == AppState.ModalType.OTLP_CAPTURE && state.isOtlpArgumentsVisible()) {
+                state.toggleOtlpArguments();
+                state.scrollModal(Integer.MIN_VALUE);
+                return;
+            }
+            if (modal == AppState.ModalType.INPUT_APP_PACKAGES || modal == AppState.ModalType.INPUT_CODE_PATHS) {
+                state.setActiveModal(AppState.ModalType.OTLP_CAPTURE);
+                return;
+            }
             if (modal == AppState.ModalType.AI_CHAT && state.isAiChatHistoryView()) {
                 state.setAiChatHistoryView(false);
                 return;
@@ -485,36 +619,48 @@ public class TuiApp {
                     saveCurrentChatDraft();
                     state.setAiChatHistoryView(false);
                 }
-                cancelActiveAiDiagnosis();
                 state.setAiInputFocused(false);
             }
             state.setActiveModal(AppState.ModalType.NONE);
             return;
         }
         if (modal == AppState.ModalType.AI_DIAGNOSIS || modal == AppState.ModalType.AI_CHAT) {
+            PendingToolApproval pending = getActivePendingApproval(modal);
+            if ((pending == null || pending.isResolved()) && !state.isAiChatHistoryView()
+                    && openWorkspaceUtility(key, state.isAiInputFocused())) {
+                return;
+            }
             handleAiModalKey(modal, key);
             return;
         }
         if (modal == AppState.ModalType.OTLP_CAPTURE) {
-            if (kt == KeyType.Enter) {
-                toggleOtlpCapture();
-            } else if (kt == KeyType.Tab) {
-                state.toggleOtlpArguments();
+            if (openWorkspaceUtility(key, false) || scrollModal(key)) {
+                return;
+            }
+            if (kt == KeyType.Enter && !state.isOtlpArgumentsVisible()) {
+                requestOtlpToggle();
             } else if (kt == KeyType.Character && key.getCharacter() != null) {
                 char c = Character.toLowerCase(key.getCharacter());
-                if (c == 'w') {
+                if (c == 'v') {
+                    state.toggleOtlpArguments();
+                    state.scrollModal(Integer.MIN_VALUE);
+                } else if (c == 'o') {
+                    state.setActiveModal(AppState.ModalType.NONE);
+                } else if (c == 'w') {
                     exportOtlpAgentArguments();
                 } else if (c == 'r') {
                     exportOtlpReport(state.getOtlpReceiver());
+                } else if (c == 'a') {
+                    triggerOtlpAiAnalysis(state.getOtlpReceiver());
                 } else if (c == 'b') {
                     toggleOtlpWeb();
+                } else if (c == 'p') {
+                    state.setInputBuffer(state.formatOtlpAppPackages());
+                    state.setActiveModal(AppState.ModalType.INPUT_APP_PACKAGES);
+                } else if (c == 'c') {
+                    state.setInputBuffer(state.formatOtlpCodePaths());
+                    state.setActiveModal(AppState.ModalType.INPUT_CODE_PATHS);
                 }
-            }
-            return;
-        }
-        if (modal == AppState.ModalType.HELP) {
-            if (kt == KeyType.Enter || (kt == KeyType.Character && Character.toLowerCase(key.getCharacter()) == 'q')) {
-                state.setActiveModal(AppState.ModalType.NONE);
             }
             return;
         }
@@ -548,8 +694,12 @@ public class TuiApp {
                 triggerOfflineJstackImport(value);
             } else if (modal == AppState.ModalType.INPUT_PORT) {
                 applyManualPortInput(value);
+            } else if (modal == AppState.ModalType.INPUT_APP_PACKAGES) {
+                applyOtlpAppPackagesInput(value);
+            } else if (modal == AppState.ModalType.INPUT_CODE_PATHS) {
+                applyOtlpCodePathsInput(value);
             }
-        } else if (kt == KeyType.Character && key.getCharacter() != null) {
+        } else if (kt == KeyType.Character && key.getCharacter() != null && !key.isCtrlDown() && !key.isAltDown()) {
             char c = key.getCharacter();
             if (c >= 32) {
                 state.setInputBuffer(state.getInputBuffer() + c);
@@ -557,7 +707,171 @@ public class TuiApp {
         }
     }
 
-    private synchronized void toggleOtlpCapture() {
+    private boolean openWorkspaceUtility(KeyStroke key, boolean textFocused) {
+        if (key.getKeyType() == KeyType.F1) {
+            state.openUtility(AppState.ModalType.HELP);
+            return true;
+        }
+        if (key.getKeyType() != KeyType.Character || key.getCharacter() == null || key.isAltDown()) {
+            return false;
+        }
+        char ch = Character.toLowerCase(key.getCharacter());
+        if (key.isCtrlDown() && ch == 'p' || !textFocused && !key.isCtrlDown() && (ch == 'm' || ch == 'u' || ch == '?')) {
+            state.openUtility(ch == '?' ? AppState.ModalType.HELP
+                    : ch == 'u' ? AppState.ModalType.TASKS : AppState.ModalType.COMMANDS);
+            return true;
+        }
+        return false;
+    }
+
+    private boolean scrollModal(KeyStroke key) {
+        int delta = scrollDelta(key.getKeyType());
+        if (delta == 0) {
+            return false;
+        }
+        state.scrollModal(delta);
+        return true;
+    }
+
+    private static int scrollDelta(KeyType type) {
+        switch (type) {
+            case ArrowUp:
+                return -1;
+            case ArrowDown:
+                return 1;
+            case PageUp:
+                return -8;
+            case PageDown:
+                return 8;
+            case Home:
+                return Integer.MIN_VALUE;
+            case End:
+                return Integer.MAX_VALUE;
+            default:
+                return 0;
+        }
+    }
+
+    private void handleUtilityKey(AppState.ModalType modal, KeyStroke key) {
+        KeyType type = key.getKeyType();
+        Character value = key.getCharacter();
+        char ch = value == null ? '\0' : Character.toLowerCase(value);
+        if (type == KeyType.Escape || modal != AppState.ModalType.COMMANDS && ch == 'q') {
+            state.closeUtility();
+            return;
+        }
+        int delta = scrollDelta(type);
+        if (modal != AppState.ModalType.COMMANDS && (ch == 'j' || ch == 'k')) {
+            delta = ch == 'j' ? 1 : -1;
+        }
+        if (modal == AppState.ModalType.HELP) {
+            if (type == KeyType.Enter) {
+                state.closeUtility();
+            } else {
+                state.scrollModal(delta);
+            }
+        } else if (modal == AppState.ModalType.TASKS) {
+            List<TuiTasks.Task> tasks = state.getTasks().snapshot();
+            if (!tasks.isEmpty()) {
+                int current = Math.max(0, tasks.indexOf(state.getSelectedTask()));
+                int next = (int) Math.max(0, Math.min(tasks.size() - 1, (long) current + delta));
+                TuiTasks.Task task = tasks.get(next);
+                state.setSelectedTask(task);
+                if (ch == 'x') {
+                    task.cancel();
+                } else if (type == KeyType.Enter) {
+                    openTaskSession(task);
+                }
+            }
+        } else {
+            handleCommandKey(key, delta);
+        }
+    }
+
+    private void openTaskSession(TuiTasks.Task task) {
+        AiDiagnosisSession session = null;
+        synchronized (aiWork) {
+            for (AiWork work : aiWork) {
+                if (work.task == task) {
+                    session = work.session;
+                    break;
+                }
+            }
+        }
+        if (session == null) {
+            return;
+        }
+        if (session == state.getAiSession()) {
+            state.closeUtility();
+            state.setActiveModal(AppState.ModalType.AI_DIAGNOSIS);
+            state.setAiInputFocused(false);
+        } else {
+            int index = state.getAiChatSessionsCopy().indexOf(session);
+            if (index >= 0) {
+                if (state.getUtilityParent() != AppState.ModalType.AI_CHAT) {
+                    state.setAiInputBuffer("");
+                }
+                state.closeUtility();
+                AiDiagnosisSession previous = state.getAiChatSession();
+                if (previous != null && !state.getAiInputBuffer().isEmpty()) {
+                    previous.setDraftInput(state.getAiInputBuffer());
+                }
+                state.switchAiChatSession(index);
+                openAiFreeChat();
+            }
+        }
+    }
+
+    private void handleCommandKey(KeyStroke key, int delta) {
+        List<WorkspaceOverlay.Command> commands = WorkspaceOverlay.commands(state);
+        KeyType type = key.getKeyType();
+        if (delta != 0) {
+            state.setCommandCursor((int) Math.max(0, Math.min(commands.size() - 1, (long) state.getCommandCursor() + delta)));
+        } else if (type == KeyType.Enter && !commands.isEmpty()) {
+            WorkspaceOverlay.Command command = commands.get(Math.min(state.getCommandCursor(), commands.size() - 1));
+            state.closeUtility();
+            PendingToolApproval pending = getActivePendingApproval(state.getActiveModal());
+            if ((state.getActiveModal() == AppState.ModalType.AI_DIAGNOSIS || state.getActiveModal() == AppState.ModalType.AI_CHAT)
+                    && pending != null && !pending.isResolved()) {
+                return;
+            }
+            if (command.key == '?' || command.key == 'u') {
+                state.openUtility(command.key == '?' ? AppState.ModalType.HELP : AppState.ModalType.TASKS);
+            } else {
+                state.setAiInputFocused(false);
+                handleKey(command.key == '\n' ? new KeyStroke(KeyType.Enter) : new KeyStroke(command.key, false, false));
+            }
+        } else if (type == KeyType.Backspace && !state.getInputBuffer().isEmpty()) {
+            String query = state.getInputBuffer();
+            state.setInputBuffer(query.substring(0, query.offsetByCodePoints(query.length(), -1)));
+            state.setCommandCursor(0);
+        } else if (type == KeyType.Character && key.getCharacter() != null && !key.isCtrlDown() && !key.isAltDown()) {
+            state.setInputBuffer(state.getInputBuffer() + key.getCharacter());
+            state.setCommandCursor(0);
+        }
+    }
+
+    private void requestOtlpToggle() {
+        if (!otlpTransition.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            state.getTasks().submit(otlpReportExecutor, "切换遥测接收端", "", false,
+                    () -> { }, task -> {
+                        try {
+                            if (task.beginCommit()) {
+                                toggleOtlpCapture(task);
+                            }
+                        } finally {
+                            otlpTransition.set(false);
+                        }
+                    });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            otlpTransition.set(false);
+        }
+    }
+
+    private synchronized void toggleOtlpCapture(TuiTasks.Task task) {
         if (!running.get()) {
             return;
         }
@@ -568,13 +882,18 @@ public class TuiApp {
         }
         try {
             Path agent = OtlpAgentArguments.getAgentPath();
-            OtlpReceiver receiver = new OtlpReceiver(config.getOtlpPort(), Paths.get(config.getExportDir()), null);
+            Path extension = OtlpAgentArguments.getExtensionPath(agent);
+            OtlpReceiver receiver = new OtlpReceiver(config.getOtlpPort(), Paths.get(config.getExportDir()),
+                    null, config.getOtlpMaxCaptureBytes());
             receiver.start();
-            state.setOtlpCapture(receiver, OtlpAgentArguments.forReceiver(receiver, agent));
+            state.setOtlpCapture(receiver, OtlpAgentArguments.forReceiver(receiver, agent, config.getOtlpSampleRate()));
             if (!Files.isRegularFile(agent)) {
                 state.showToast("请将 opentelemetry-javaagent.jar 放在 capy.jar 同一目录", 5000L);
+            } else if (!Files.isRegularFile(extension)) {
+                state.showToast("未检测到 capy-request-stack.jar，将不采集请求线程栈和池指标", 5000L);
             }
         } catch (IOException | URISyntaxException e) {
+            task.finish(TuiTasks.Status.FAILED, e.getMessage());
             state.showToast("无法启动遥测接收端：" + e.getMessage(), 5000L);
         }
     }
@@ -595,11 +914,214 @@ public class TuiApp {
     }
 
     private void exportOtlpReport(OtlpReceiver receiver) {
-        if (receiver == null) {
+        if (receiver != null) {
+            state.getTasks().submit(otlpReportExecutor, "生成遥测报告", receiver.getCaptureDirectory().getFileName().toString(),
+                    false, null, task -> {
+                        if (writeOtlpReport(receiver, true)) {
+                            task.progress(receiver.getCaptureDirectory().resolve("analysis.html").toString());
+                        } else {
+                            task.finish(TuiTasks.Status.FAILED, "无法生成 HTML 报告");
+                        }
+                    });
+        }
+    }
+
+    private void triggerOtlpAiAnalysis(OtlpReceiver receiver) {
+        if (activeOtlpAiHandle.get() != null) {
+            state.showToast("已有 AI 分析正在执行，按 u 查看任务", 4000L);
             return;
         }
-        state.showToast("正在生成遥测报告…", 3000L);
-        otlpReportExecutor.submit(() -> writeOtlpReport(receiver, true));
+        if (receiver == null) {
+            state.showToast("请先启动遥测采集并收集压测数据", 3000L);
+            return;
+        }
+        if (!config.getAiConfig().isConfigured()) {
+            state.showToast("未配置 AI Key（请在 .env.local 填写 CAPY_AI_KEY）", 4000L);
+            return;
+        }
+        if (reportRevision(receiver) <= 0) {
+            state.showToast("当前尚未收到遥测数据，暂无法分析", 3000L);
+            return;
+        }
+        submitOtlpAiAnalysis(receiver);
+    }
+
+    private String cancelOtlpAiAnalysis() {
+        OpenAiChatStreamClient.StreamHandle handle = activeOtlpAiHandle.get();
+        if (handle == null) {
+            return "当前没有正在运行的 AI 分析任务。";
+        }
+        TuiTasks.Task task = otlpAiTask.get();
+        if (task != null) {
+            return task.cancel() ? "已请求取消 AI 分析。" : "当前阶段无法取消 AI 分析。";
+        }
+        handle.cancelAsync();
+        return "已请求取消 AI 分析。";
+    }
+
+    private synchronized boolean submitOtlpAiAnalysis(OtlpReceiver receiver) {
+        OpenAiChatStreamClient.StreamHandle handle = new OpenAiChatStreamClient.StreamHandle();
+        if (!activeOtlpAiHandle.compareAndSet(null, handle)) {
+            return false;
+        }
+        List<String> packages = state.getOtlpAppPackages();
+        List<String> codePaths = state.getOtlpCodePaths();
+        otlpAiStartMs = System.currentTimeMillis();
+        state.setOtlpAiRunning(true);
+        state.setOtlpAiStatus("[1/4] 正在汇总遥测数据…");
+        state.showToast("正在生成 AI 压测分析…", 3000L);
+        try {
+            TuiTasks.Task task = state.getTasks().submit(otlpAiExecutor, "AI 压测分析",
+                    receiver.getCaptureDirectory().getFileName().toString(), true, handle::cancelAsync,
+                    job -> runOtlpAiAnalysis(receiver, packages, codePaths, handle, job));
+            otlpAiTask.set(task);
+            if (activeOtlpAiHandle.get() != handle) {
+                otlpAiTask.compareAndSet(task, null);
+            }
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            state.setOtlpAiRunning(false);
+            activeOtlpAiHandle.compareAndSet(handle, null);
+            return false;
+        }
+    }
+
+    private void runOtlpAiAnalysis(
+            OtlpReceiver receiver,
+            List<String> packages,
+            List<String> codePaths,
+            OpenAiChatStreamClient.StreamHandle handle,
+            TuiTasks.Task task) {
+        try {
+            if (handle.isCancelled()) {
+                state.setOtlpAiStatus("已取消本次 AI 分析。");
+                task.finish(TuiTasks.Status.CANCELLED, "");
+                return;
+            }
+            OtlpReportExporter.AiCacheSummary summary = OtlpReportExporter.analyze(
+                    receiver.getCaptureDirectory(), packages, codePaths, config.getAiConfig(),
+                    progress -> {
+                        task.progress(progress);
+                        if (state.getOtlpReceiver() == receiver && !handle.isCancelled()) {
+                            state.setOtlpAiStatus(progress);
+                        }
+                    }, handle);
+            if (summary.present && summary.status != OtlpReportExporter.AiStatus.CANCELLED) {
+                if (!task.beginCommit()) {
+                    if (state.getOtlpReceiver() == receiver) {
+                        state.setOtlpAiStatus("已取消本次 AI 分析。");
+                    }
+                    return;
+                }
+                task.progress("正在生成 HTML 报告");
+                if (!otlpReportExecutor.submit(() -> writeOtlpReport(receiver, false)).get()) {
+                    throw new IOException("AI 分析已返回，生成 HTML 报告失败。");
+                }
+            }
+            switch (summary.status) {
+                case COMPLETE:
+                    task.finish(TuiTasks.Status.DONE, receiver.getCaptureDirectory().resolve("analysis.html").toString());
+                    break;
+                case PARTIAL:
+                    task.finish(TuiTasks.Status.PARTIAL, summary.errorMessage);
+                    break;
+                case CANCELLED:
+                    task.finish(TuiTasks.Status.CANCELLED, "");
+                    break;
+                default:
+                    task.finish(TuiTasks.Status.FAILED, summary.errorMessage);
+            }
+            if (state.getOtlpReceiver() == receiver) {
+                String message;
+                switch (summary.status) {
+                    case COMPLETE:
+                        message = "已完成（" + summary.model + "，" + summary.generatedAt + "）";
+                        break;
+                    case PARTIAL:
+                        message = "部分完成：" + summary.errorMessage;
+                        break;
+                    case FAILED:
+                        message = "失败：" + summary.errorMessage;
+                        break;
+                    case CANCELLED:
+                        message = "已取消本次 AI 分析。";
+                        break;
+                    default:
+                        message = "未生成 AI 分析，请检查采集数据和模型配置。";
+                        break;
+                }
+                state.setOtlpAiStatus(message);
+                state.showToast(message, 6000L);
+            }
+        } catch (Exception e) {
+            task.finish(handle.isCancelled() ? TuiTasks.Status.CANCELLED : TuiTasks.Status.FAILED, e.getMessage());
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            if (state.getOtlpReceiver() == receiver) {
+                String message = handle.isCancelled() ? "已取消本次 AI 分析。"
+                        : "失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                state.setOtlpAiStatus(message);
+                state.showToast(message, 6000L);
+            }
+        } finally {
+            state.setOtlpAiRunning(false);
+            otlpAiTask.compareAndSet(task, null);
+            activeOtlpAiHandle.compareAndSet(handle, null);
+        }
+    }
+
+    private String triggerOtlpAiFromWeb() {
+        OtlpReceiver receiver = state.getOtlpReceiver();
+        if (receiver == null) {
+            return "请先在 Capy 中启动遥测采集并收集压测数据。";
+        }
+        if (!config.getAiConfig().isConfigured()) {
+            return "未配置 AI Key（请在 .env.local 中填写 CAPY_AI_KEY 后重启 Capy）。";
+        }
+        if (reportRevision(receiver) <= 0) {
+            return "当前尚未收到遥测数据，暂无法执行 AI 分析。";
+        }
+        return submitOtlpAiAnalysis(receiver) ? "已启动 AI 压测分析。"
+                : "当前已有分析任务，或 Capy 正在退出。";
+    }
+
+    private OtlpWebServer.AiWebStatus currentWebAiStatus() {
+        if (!config.getAiConfig().isConfigured()) {
+            return new OtlpWebServer.AiWebStatus("unconfigured", "未配置 CAPY_AI_KEY（在 .env.local 填写后可启用 AI 诊断）");
+        }
+        OpenAiChatStreamClient.StreamHandle handle = activeOtlpAiHandle.get();
+        if (handle != null) {
+            String msg = handle.isCancelled() ? "正在取消 AI 分析…" : state.getOtlpAiStatus();
+            long elapsedSec = otlpAiStartMs > 0L
+                    ? Math.max(0L, (System.currentTimeMillis() - otlpAiStartMs) / 1000L) : 0L;
+            String base = msg.isEmpty() ? "AI 正在反编译业务代码并分析中…" : msg;
+            return new OtlpWebServer.AiWebStatus("running", base + "（已耗时 " + elapsedSec + "s）");
+        }
+        String status = state.getOtlpAiStatus();
+        if (status.startsWith("失败") || status.startsWith("部分完成") || status.startsWith("已取消")) {
+            return new OtlpWebServer.AiWebStatus(status.startsWith("失败") ? "error" : "idle", status);
+        }
+        OtlpReceiver receiver = state.getOtlpReceiver();
+        if (receiver != null) {
+            OtlpReportExporter.AiCacheSummary cached =
+                    OtlpReportExporter.readCachedAiSummary(receiver.getCaptureDirectory());
+            if (cached.present) {
+                if (cached.success) {
+                    String codeHint = cached.decompiledClassCount > 0
+                            ? "（反编译 " + cached.decompiledClassCount + " 个业务类）" : "";
+                    return new OtlpWebServer.AiWebStatus("done",
+                            "AI 诊断已完成" + codeHint + " · " + cached.generatedAt);
+                }
+                if (cached.status == OtlpReportExporter.AiStatus.PARTIAL) {
+                    return new OtlpWebServer.AiWebStatus("idle", "上次 AI 分析部分完成：" + cached.errorMessage);
+                }
+                return new OtlpWebServer.AiWebStatus("error",
+                        "上次 AI 分析失败：" + cached.errorMessage);
+            }
+        }
+        return new OtlpWebServer.AiWebStatus("idle",
+                "AI 已就绪（" + config.getAiConfig().getModel() + "），点击「提交 AI 分析」生成报告");
     }
 
     private synchronized void toggleOtlpWeb() {
@@ -607,7 +1129,13 @@ public class TuiApp {
             stopOtlpWeb();
         } else if (running.get()) {
             try {
-                otlpWebServer = new OtlpWebServer(config.getOtlpWebPort(), state::getOtlpReceiver);
+                otlpWebServer = new OtlpWebServer(
+                        config.getOtlpWebHost(),
+                        config.getOtlpWebPort(),
+                        state::getOtlpReceiver,
+                        this::triggerOtlpAiFromWeb,
+                        this::cancelOtlpAiAnalysis,
+                        this::currentWebAiStatus);
                 state.setOtlpWebUrl(otlpWebServer.getUrl());
                 otlpReportExecutor.submit(this::refreshOtlpWebReport);
             } catch (IOException e) {
@@ -637,10 +1165,10 @@ public class TuiApp {
         }
     }
 
-    private void writeOtlpReport(OtlpReceiver receiver, boolean notify) {
+    private boolean writeOtlpReport(OtlpReceiver receiver, boolean notify) {
         long revision = reportRevision(receiver);
         try {
-            Path report = OtlpReportExporter.export(receiver.getCaptureDirectory());
+            Path report = OtlpReportExporter.export(receiver.getCaptureDirectory(), state.getOtlpAppPackages());
             lastReportCapture = receiver;
             lastReportRevision = revision;
             if (state.getOtlpReceiver() == receiver) {
@@ -649,10 +1177,12 @@ public class TuiApp {
                     state.showToast("遥测报告已保存到采集目录的 analysis.html", 5000L);
                 }
             }
+            return true;
         } catch (IOException e) {
             if (state.getOtlpReceiver() == receiver) {
                 state.showToast("生成遥测报告失败：" + e.getMessage(), 6000L);
             }
+            return false;
         }
     }
 
@@ -687,7 +1217,6 @@ public class TuiApp {
         }
         if (tab == 0 && lower == 's') {
             state.setProcessSortMode(state.getProcessSortMode().next());
-            state.setProcessCursor(0);
         } else if (tab == 2) {
             if (lower == 'v') {
                 state.setJstackPoolSubView(!state.isJstackPoolSubView());
@@ -748,6 +1277,9 @@ public class TuiApp {
     }
 
     private void switchToTab(int tabIdx) {
+        if (state.getActiveTab() != tabIdx) {
+            riskDrillTab = -1;
+        }
         state.setActiveTab(tabIdx);
         if (tabIdx == 9) {
             if (state.getHostTuningReport() == null) {
@@ -812,7 +1344,7 @@ public class TuiApp {
         }
         state.lockTargetProcess(proc);
         state.showToast("已锁定目标: " + proc.getAppName() + " (PID " + proc.getPid()
-                + ") | 按 2-9 或 → 切诊断页，I 触发 AI 诊断", 3500L);
+                + ") | 按 2-9 或 → 切诊断页，z 触发 AI 诊断", 3500L);
         return true;
     }
 
@@ -831,6 +1363,9 @@ public class TuiApp {
             if (!items.isEmpty()) {
                 RiskItem sel = items.get(Math.min(state.getRiskCursor(), items.size() - 1));
                 switchToTab(sel.getTargetTabIndex());
+                if (sel.getTargetTabIndex() != 1) {
+                    riskDrillTab = sel.getTargetTabIndex();
+                }
             }
         } else if (tab == 9 && state.getHostTuningReport() != null) {
             List<VmTuningEvaluation> evals = state.getHostTuningReport().getVmEvaluations();
@@ -876,24 +1411,37 @@ public class TuiApp {
             state.setRiskCursor(Math.max(0, Math.min(max, state.getRiskCursor() + delta)));
             state.setRiskDetailScroll(0);
         } else if (tab == 2) {
-            state.setJstackCursor(Math.max(0, state.getJstackCursor() + delta));
+            ThreadDumpSnapshot dump = state.getThreadDump();
+            int count = state.isJstackPoolSubView() && dump != null
+                    ? dump.getThreadPools().size() : ViewUtils.filterThreads(state).size();
+            state.setJstackCursor(ViewUtils.clampCursor(state.getJstackCursor(), delta, count));
             state.setJstackDetailScroll(0);
         } else if (tab == 3) {
-            state.setHotCursor(Math.max(0, state.getHotCursor() + delta));
+            com.capy.model.HotThreadReport report = state.getHotThreadReport();
+            state.setHotCursor(ViewUtils.clampCursor(state.getHotCursor(), delta,
+                    report == null ? 0 : report.getHotThreads().size()));
             state.setHotDetailScroll(0);
         } else if (tab == 4) {
-            state.setLockCursor(Math.max(0, state.getLockCursor() + delta));
+            com.capy.model.LockAnalysisResult locks = state.getLockAnalysis();
+            int count = locks == null ? 0 : locks.getContentions().size()
+                    + (state.isLockShowConditionWaits() ? locks.getConditionWaits().size() : 0);
+            state.setLockCursor(ViewUtils.clampCursor(state.getLockCursor(), delta, count));
             state.setLockDetailScroll(0);
         } else if (tab == 5) {
-            state.setDiffCursor(Math.max(0, state.getDiffCursor() + delta));
+            StackDiffResult diff = state.getStackDiffResult();
+            state.setDiffCursor(ViewUtils.clampCursor(state.getDiffCursor(), delta,
+                    diff == null ? 0 : state.isDiffHotMethodSubView() ? diff.getHotMethods().size() : diff.getItems().size()));
             state.setDiffDetailScroll(0);
         } else if (tab == 6) {
             int max = Math.max(0, state.getGcSamplesCopy().size() - 1);
             state.setGcCursor(Math.max(0, Math.min(max, state.getGcCursor() + delta)));
         } else if (tab == 7) {
-            state.setNetworkCursor(Math.max(0, state.getNetworkCursor() + delta));
+            state.setNetworkCursor(ViewUtils.clampCursor(state.getNetworkCursor(), delta, NetworkView.visibleRowCount(state)));
         } else if (tab == 8) {
-            state.setHeapCursor(Math.max(0, state.getHeapCursor() + delta));
+            HeapDiffResult diff = state.getHeapDiffResult();
+            HeapHistogramSnapshot snapshot = state.getHeapSnapshot();
+            state.setHeapCursor(ViewUtils.clampCursor(state.getHeapCursor(), delta, state.isHeapDiffSubView()
+                    ? diff == null ? 0 : diff.getItems().size() : snapshot == null ? 0 : snapshot.getItems().size()));
         } else if (tab == 9 && state.getHostTuningReport() != null) {
             int max = Math.max(0, state.getHostTuningReport().getVmEvaluations().size() - 1);
             state.setTuningCursor(Math.max(0, Math.min(max, state.getTuningCursor() + delta)));
@@ -923,13 +1471,12 @@ public class TuiApp {
         int tab = state.getActiveTab();
         if (tab == 0) {
             state.setProcessFilter(val);
-            state.setProcessCursor(0);
+            triggerDeepResourceIfNeeded(state.getFocusedProcess());
         } else if (tab == 2) {
             state.setJstackFilter(val);
             state.setJstackCursor(0);
         } else if (tab == 7) {
             state.setNetworkFilter(val);
-            state.setNetworkCursor(0);
         }
     }
 
@@ -955,59 +1502,126 @@ public class TuiApp {
         triggerNetworkCapture();
     }
 
+    private void applyOtlpAppPackagesInput(String val) {
+        state.setOtlpAppPackagesFromInput(val);
+        state.setActiveModal(AppState.ModalType.OTLP_CAPTURE);
+        List<String> pkgs = state.getOtlpAppPackages();
+        if (pkgs.isEmpty()) {
+            state.showToast("已恢复业务包自动识别", 2500L);
+        } else {
+            state.showToast("已设置业务包：" + String.join(", ", pkgs), 3000L);
+        }
+        OtlpReceiver receiver = state.getOtlpReceiver();
+        if (receiver != null && reportRevision(receiver) > 0) {
+            lastReportRevision = -1L;
+            exportOtlpReport(receiver);
+        }
+    }
+
+    private void applyOtlpCodePathsInput(String val) {
+        state.setOtlpCodePathsFromInput(val);
+        state.setActiveModal(AppState.ModalType.OTLP_CAPTURE);
+        List<String> paths = state.getOtlpCodePaths();
+        if (paths.isEmpty()) {
+            state.showToast("已清空反编译代码路径", 2500L);
+        } else {
+            state.showToast("已设置反编译路径：" + String.join(", ", paths), 3500L);
+        }
+    }
+
     // ---- 后台异步任务提交 ----
 
+    private void submitWorker(String name, JavaProcessInfo proc, boolean cancellable,
+            BiConsumer<TuiTasks.Task, Long> action) {
+        long revision = state.getTargetRevision();
+        String scope = proc == null ? "" : "PID " + proc.getPid();
+        if (state.getTasks().hasActive(name, scope)) {
+            return;
+        }
+        state.getTasks().submit(workerPool, name, scope, cancellable, null, task -> {
+            if (proc != null && (!state.isTargetLocked(proc.getPid()) || state.getTargetRevision() != revision)) {
+                task.finish(TuiTasks.Status.CANCELLED, "诊断目标已切换");
+                return;
+            }
+            action.accept(task, revision);
+        });
+    }
+
+    private boolean publishTarget(TuiTasks.Task task, long revision, Runnable action) {
+        if (state.applyToTarget(revision, action)) {
+            return true;
+        }
+        task.finish(TuiTasks.Status.CANCELLED, "诊断目标已切换");
+        return false;
+    }
+
     private void submitProcessScan(final boolean initialBoot) {
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在扫描本地 Java 进程");
-                try {
-                    List<JavaProcessInfo> list = diagnosticService.getProcessCollector().listJavaProcesses();
-                    state.setProcessList(list);
-                    if (initialBoot && config.getInitialPid() != null) {
-                        for (int i = 0; i < list.size(); i++) {
-                            if (list.get(i).getPid() == config.getInitialPid().intValue()) {
-                                state.lockTargetProcess(list.get(i));
-                                state.setProcessCursor(i);
-                                break;
-                            }
-                        }
-                        if (!config.getJstackFiles().isEmpty() && state.getSelectedProcess() != null) {
-                            loadOfflineFilesInternal(state.getSelectedProcess().getPid(), config.getJstackFiles());
-                        }
-                        if (state.getSelectedProcess() != null) {
-                            state.setActiveTab(1);
-                            triggerRiskInspection();
-                        }
-                    } else if (!list.isEmpty()) {
-                        JavaProcessInfo first = list.get(Math.min(state.getProcessCursor(), list.size() - 1));
-                        triggerDeepResourceIfNeeded(first);
+        submitWorker("扫描 Java 进程", null, false, (task, targetRevision) -> {
+            List<JavaProcessInfo> list = diagnosticService.getProcessCollector().listJavaProcesses();
+            state.setProcessList(list);
+            if (initialBoot && config.getInitialPid() != null) {
+                for (int i = 0; i < list.size(); i++) {
+                    if (list.get(i).getPid() == config.getInitialPid().intValue()) {
+                        state.lockTargetProcess(list.get(i));
+                        state.restoreProcessCursor(list.get(i));
+                        break;
                     }
-                } finally {
-                    state.setBusyLoading(false, "");
                 }
+                if (!config.getJstackFiles().isEmpty() && state.getSelectedProcess() != null) {
+                    loadOfflineFilesInternal(state.getSelectedProcess().getPid(), config.getJstackFiles(),
+                            task, state.getTargetRevision());
+                }
+                if (state.getSelectedProcess() != null) {
+                    state.setActiveTab(1);
+                    triggerRiskInspection();
+                }
+            } else if (!list.isEmpty()) {
+                triggerDeepResourceIfNeeded(state.getFocusedProcess());
             }
         });
     }
 
-    private void triggerDeepResourceIfNeeded(final JavaProcessInfo proc) {
-        if (proc == null || state.getDeepLoadedPid() == proc.getPid()) {
+    private void triggerDeepResourceIfNeeded(JavaProcessInfo proc) {
+        if (proc == null || state.getDeepLoadedPid() == proc.getPid()
+                || pendingResourcePid.getAndSet(proc.getPid()) == proc.getPid()) {
             return;
         }
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                ProcessDeepResource deep = diagnosticService.getProcessCollector().collectDeepResource(
-                        proc,
-                        diagnosticService.getGcCollector(),
-                        diagnosticService.getNetworkCollector(),
-                        state.getManualPort());
-                if (deep != null) {
-                    state.setSelectedDeepResource(deep);
+        workerPool.submit(() -> {
+            try {
+                if (!isFocusedProcess(proc)) {
+                    return;
                 }
+                ProcessDeepResource deep = diagnosticService.getProcessCollector().collectDeepResource(
+                        proc, diagnosticService.getGcCollector(), diagnosticService.getNetworkCollector(), state.getManualPort());
+                synchronized (state) {
+                    if (deep != null && isFocusedProcess(proc)) {
+                        state.setSelectedDeepResource(deep);
+                    }
+                }
+            } finally {
+                pendingResourcePid.compareAndSet(proc.getPid(), -1);
             }
         });
+    }
+
+    private boolean isFocusedProcess(JavaProcessInfo proc) {
+        JavaProcessInfo focused = state.getFocusedProcess();
+        return focused == null ? state.isTargetLocked(proc.getPid()) : focused.getPid() == proc.getPid();
+    }
+
+    private DiagnosticReport collectInspection(JavaProcessInfo proc, long revision, TuiTasks.Task task,
+            boolean full, boolean mask, boolean includeHeap) {
+        InspectionInputs inputs;
+        synchronized (state) {
+            if (state.getTargetRevision() != revision) {
+                task.finish(TuiTasks.Status.CANCELLED, "诊断目标已切换");
+                return null;
+            }
+            inputs = new InspectionInputs(state, includeHeap);
+        }
+        return diagnosticService.runInspection(proc, full, mask, inputs.port, inputs.threadDump,
+                inputs.hotThreads, inputs.stackFrames, inputs.gcSamples, inputs.gcSource,
+                inputs.network, inputs.heap, inputs.heapDiff);
     }
 
     private void triggerRiskInspection() {
@@ -1015,51 +1629,37 @@ public class TuiApp {
         if (proc == null) {
             return;
         }
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在执行一键 VM 全维度风险体检");
-                try {
-                    DiagnosticReport rep = diagnosticService.runInspection(
-                            proc,
-                            false,
-                            state.isExportMaskSensitive(),
-                            state.getManualPort(),
-                            state.getThreadDump(),
-                            state.getHotThreadReport(),
-                            state.getDiffPoolCopy(),
-                            state.getGcSamplesCopy(),
-                            state.getGcSourceDescription(),
-                            state.getNetworkResult(),
-                            state.getHeapSnapshot(),
-                            state.getHeapDiffResult());
-                    if (rep.getDeepResource() != null) {
-                        state.setSelectedDeepResource(rep.getDeepResource());
-                    }
-                    if (rep.getThreadDump() != null) {
-                        state.setThreadDump(rep.getThreadDump());
-                        state.setLockAnalysis(rep.getLockAnalysis());
-                    }
-                    if (rep.getHotThreadReport() != null) {
-                        state.setHotThreadReport(rep.getHotThreadReport());
-                    }
-                    if (!rep.getGcSamples().isEmpty() && state.getGcSamplesCopy().isEmpty()) {
-                        state.appendGcPoints(rep.getGcSamples(),
-                                rep.getGcSummary() != null ? rep.getGcSummary().getSourceDescription() : "");
-                    }
-                    if (rep.getNetworkResult() != null) {
-                        state.setNetworkResult(rep.getNetworkResult());
-                    }
-                    RiskDiagnosisResult risk = rep.getRiskDiagnosis();
-                    state.setRiskResult(risk);
-                    if (risk != null) {
-                        state.showToast("体检完成: " + risk.getHealthScore() + "分 ("
-                                + risk.getCriticalCount() + "严重 / " + risk.getWarningCount() + "警告)", 3000L);
-                    }
-                } finally {
-                    state.setBusyLoading(false, "");
-                }
+        submitWorker("JVM 风险体检", proc, false, (task, targetRevision) -> {
+            DiagnosticReport rep = collectInspection(proc, targetRevision, task, false,
+                    state.isExportMaskSensitive(), true);
+            if (rep == null) {
+                return;
             }
+            publishTarget(task, targetRevision, () -> {
+                if (rep.getDeepResource() != null) {
+                    state.setSelectedDeepResource(rep.getDeepResource());
+                }
+                if (rep.getThreadDump() != null) {
+                    state.setThreadDump(rep.getThreadDump());
+                    state.setLockAnalysis(rep.getLockAnalysis());
+                }
+                if (rep.getHotThreadReport() != null) {
+                    state.setHotThreadReport(rep.getHotThreadReport());
+                }
+                if (!rep.getGcSamples().isEmpty() && state.getGcSamplesCopy().isEmpty()) {
+                    state.appendGcPoints(rep.getGcSamples(),
+                            rep.getGcSummary() != null ? rep.getGcSummary().getSourceDescription() : "");
+                }
+                if (rep.getNetworkResult() != null) {
+                    state.setNetworkResult(rep.getNetworkResult());
+                }
+                RiskDiagnosisResult risk = rep.getRiskDiagnosis();
+                state.setRiskResult(risk);
+                if (risk != null) {
+                    state.showToast("体检完成: " + risk.getHealthScore() + "分 ("
+                            + risk.getCriticalCount() + "严重 / " + risk.getWarningCount() + "警告)", 3000L);
+                }
+            });
         });
     }
 
@@ -1068,23 +1668,17 @@ public class TuiApp {
         if (proc == null) {
             return;
         }
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在采集 JStack 线程快照");
-                try {
-                    com.capy.collector.ThreadDumpCollector.DumpCollectResult res =
-                            diagnosticService.getThreadDumpCollector().capture(proc);
-                    if (res.isSuccess()) {
-                        state.setThreadDump(res.getSnapshot());
-                        state.setLockAnalysis(LockAnalyzer.analyze(res.getSnapshot()));
-                        state.showToast("JStack 采样成功 (" + res.getSnapshot().getTotalThreads() + " 线程)", 2500L);
-                    } else {
-                        state.showToast(res.getErrorMessage(), 3500L);
-                    }
-                } finally {
-                    state.setBusyLoading(false, "");
-                }
+        submitWorker("采集 JStack", proc, false, (task, targetRevision) -> {
+            com.capy.collector.ThreadDumpCollector.DumpCollectResult res =
+                    diagnosticService.getThreadDumpCollector().capture(proc);
+            if (res.isSuccess()) {
+                publishTarget(task, targetRevision, () -> {
+                    state.setThreadDump(res.getSnapshot());
+                    state.setLockAnalysis(LockAnalyzer.analyze(res.getSnapshot()));
+                    task.progress(res.getSnapshot().getTotalThreads() + " 个线程");
+                });
+            } else {
+                task.finish(TuiTasks.Status.FAILED, res.getErrorMessage());
             }
         });
     }
@@ -1094,39 +1688,28 @@ public class TuiApp {
         if (proc == null || pathInput.isEmpty()) {
             return;
         }
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在导入只读离线堆栈文件");
-                try {
-                    List<String> paths = Arrays.asList(pathInput.split(","));
-                    loadOfflineFilesInternal(proc.getPid(), paths);
-                } finally {
-                    state.setBusyLoading(false, "");
-                }
-            }
+        submitWorker("导入离线 JStack", proc, false, (task, targetRevision) -> {
+            List<String> paths = Arrays.asList(pathInput.split(","));
+            loadOfflineFilesInternal(proc.getPid(), paths, task, targetRevision);
         });
     }
 
-    private void loadOfflineFilesInternal(int pid, List<String> paths) {
+    private void loadOfflineFilesInternal(int pid, List<String> paths, TuiTasks.Task task, long targetRevision) {
         try {
             List<ThreadDumpSnapshot> snaps = diagnosticService.getThreadDumpCollector().loadFromFiles(pid, paths);
             if (snaps.isEmpty()) {
-                state.showToast("未能从文件中解析出有效 JStack 线程数据", 3000L);
+                task.finish(TuiTasks.Status.FAILED, "未能从文件中解析出有效 JStack 线程数据");
                 return;
             }
-            for (int i = 0; i < snaps.size(); i++) {
-                ThreadDumpSnapshot s = snaps.get(i);
-                List<ThreadDumpSnapshot> pool = state.getDiffPoolCopy();
-                pool.add(s);
-                StackDiffResult diff = pool.size() >= 2 ? StackDiffAnalyzer.analyze(pool) : null;
-                state.addDiffSnapshot(s, diff);
-                state.setThreadDump(s);
-                state.setLockAnalysis(LockAnalyzer.analyze(s));
+            if (publishTarget(task, targetRevision, () -> {
+                for (ThreadDumpSnapshot snapshot : snaps) {
+                    addStackSnapshot(snapshot);
+                }
+            })) {
+                task.progress("已导入 " + snaps.size() + " 份堆栈快照");
             }
-            state.showToast("已成功导入 " + snaps.size() + " 份离线堆栈快照", 3000L);
         } catch (IOException e) {
-            state.showToast("导入失败: " + e.getMessage(), 3500L);
+            task.finish(TuiTasks.Status.FAILED, e.getMessage());
         }
     }
 
@@ -1135,17 +1718,10 @@ public class TuiApp {
         if (proc == null) {
             return;
         }
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在采样 CPU 热点线程 (约 1s)");
-                try {
-                    state.setHotThreadReport(diagnosticService.getHotThreadCollector().collect(
-                            proc, state.getThreadDump()));
-                } finally {
-                    state.setBusyLoading(false, "");
-                }
-            }
+        submitWorker("采集 CPU 热点", proc, false, (task, targetRevision) -> {
+            com.capy.model.HotThreadReport report = diagnosticService.getHotThreadCollector().collect(
+                    proc, state.getThreadDump());
+            publishTarget(task, targetRevision, () -> state.setHotThreadReport(report));
         });
     }
 
@@ -1154,27 +1730,16 @@ public class TuiApp {
         if (proc == null) {
             return;
         }
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在追加 1 帧堆栈快照");
-                try {
-                    com.capy.collector.ThreadDumpCollector.DumpCollectResult res =
-                            diagnosticService.getThreadDumpCollector().capture(proc);
-                    if (res.isSuccess()) {
-                        state.setThreadDump(res.getSnapshot());
-                        state.setLockAnalysis(LockAnalyzer.analyze(res.getSnapshot()));
-                        List<ThreadDumpSnapshot> pool = state.getDiffPoolCopy();
-                        pool.add(res.getSnapshot());
-                        StackDiffResult diff = pool.size() >= 2 ? StackDiffAnalyzer.analyze(pool) : null;
-                        state.addDiffSnapshot(res.getSnapshot(), diff);
-                        state.showToast("对比池已更新至 " + pool.size() + " 帧", 2500L);
-                    } else {
-                        state.showToast(res.getErrorMessage(), 3500L);
-                    }
-                } finally {
-                    state.setBusyLoading(false, "");
-                }
+        submitWorker("追加堆栈快照", proc, false, (task, targetRevision) -> {
+            com.capy.collector.ThreadDumpCollector.DumpCollectResult res =
+                    diagnosticService.getThreadDumpCollector().capture(proc);
+            if (res.isSuccess()) {
+                publishTarget(task, targetRevision, () -> {
+                    addStackSnapshot(res.getSnapshot());
+                    task.progress("对比池已更新至 " + state.getDiffPoolCopy().size() + " 帧");
+                });
+            } else {
+                task.finish(TuiTasks.Status.FAILED, res.getErrorMessage());
             }
         });
     }
@@ -1184,37 +1749,43 @@ public class TuiApp {
         if (proc == null) {
             return;
         }
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                int count = config.getDiffCount();
-                state.setBusyLoading(true, "正在连续采集 " + count + " 帧堆栈对比");
-                try {
-                    for (int i = 0; i < count; i++) {
-                        if (i > 0) {
-                            Thread.sleep(config.getDiffIntervalMs());
-                        }
-                        com.capy.collector.ThreadDumpCollector.DumpCollectResult res =
-                                diagnosticService.getThreadDumpCollector().capture(proc);
-                        if (res.isSuccess()) {
-                            state.setThreadDump(res.getSnapshot());
-                            state.setLockAnalysis(LockAnalyzer.analyze(res.getSnapshot()));
-                            List<ThreadDumpSnapshot> pool = state.getDiffPoolCopy();
-                            pool.add(res.getSnapshot());
-                            StackDiffResult diff = pool.size() >= 2 ? StackDiffAnalyzer.analyze(pool) : null;
-                            state.addDiffSnapshot(res.getSnapshot(), diff);
-                        } else {
-                            state.showToast(res.getErrorMessage(), 3500L);
-                            break;
-                        }
+        submitWorker("连续采集堆栈", proc, true, (task, targetRevision) -> {
+            int count = config.getDiffCount();
+            task.progress("0/" + count + " 帧");
+            try {
+                for (int i = 0; i < count; i++) {
+                    if (task.isCancellationRequested() || (i > 0 && !task.waitUntilNextStep(config.getDiffIntervalMs()))) {
+                        return;
                     }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                } finally {
-                    state.setBusyLoading(false, "");
+                    if (state.getTargetRevision() != targetRevision) {
+                        task.finish(TuiTasks.Status.CANCELLED, "诊断目标已切换");
+                        return;
+                    }
+                    com.capy.collector.ThreadDumpCollector.DumpCollectResult res =
+                            diagnosticService.getThreadDumpCollector().capture(proc);
+                    if (!res.isSuccess()) {
+                        task.finish(i == 0 ? TuiTasks.Status.FAILED : TuiTasks.Status.PARTIAL, res.getErrorMessage());
+                        return;
+                    }
+                    if (!publishTarget(task, targetRevision, () -> addStackSnapshot(res.getSnapshot()))) {
+                        return;
+                    }
+                    task.progress((i + 1) + "/" + count + " 帧");
                 }
+            } catch (InterruptedException e) {
+                task.finish(TuiTasks.Status.CANCELLED, "采集已中断");
+                Thread.currentThread().interrupt();
             }
         });
+    }
+
+    private void addStackSnapshot(ThreadDumpSnapshot snapshot) {
+        List<ThreadDumpSnapshot> pool = state.getDiffPoolCopy();
+        pool.add(snapshot);
+        StackDiffResult diff = pool.size() >= 2 ? StackDiffAnalyzer.analyze(pool) : null;
+        state.addDiffSnapshot(snapshot, diff);
+        state.setThreadDump(snapshot);
+        state.setLockAnalysis(LockAnalyzer.analyze(snapshot));
     }
 
     private void triggerSingleGcSample() {
@@ -1222,20 +1793,12 @@ public class TuiApp {
         if (proc == null) {
             return;
         }
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在采集 GC 状态");
-                try {
-                    GcCollector.GcCollectResult res = diagnosticService.getGcCollector().collectSingle(proc);
-                    if (res.isSuccess()) {
-                        state.appendGcPoints(res.getLogSeries(), res.getSourceNote());
-                    } else {
-                        state.showToast(res.getErrorMessage(), 3500L);
-                    }
-                } finally {
-                    state.setBusyLoading(false, "");
-                }
+        submitWorker("采集 GC", proc, false, (task, targetRevision) -> {
+            GcCollector.GcCollectResult res = diagnosticService.getGcCollector().collectSingle(proc);
+            if (res.isSuccess()) {
+                publishTarget(task, targetRevision, () -> state.appendGcPoints(res.getLogSeries(), res.getSourceNote()));
+            } else {
+                task.finish(TuiTasks.Status.FAILED, res.getErrorMessage());
             }
         });
     }
@@ -1247,11 +1810,18 @@ public class TuiApp {
                 if (!state.isGcRecording() || state.getSelectedProcess() == null) {
                     return;
                 }
+                long revision = state.getTargetRevision();
                 JavaProcessInfo proc = state.getSelectedProcess();
+                if (proc == null) {
+                    return;
+                }
                 GcCollector.GcCollectResult res = diagnosticService.getGcCollector().collectSingle(proc);
-                if (res.isSuccess() && state.getSelectedProcess() != null
-                        && state.getSelectedProcess().getPid() == proc.getPid()) {
-                    state.appendGcPoints(res.getLogSeries(), res.getSourceNote());
+                if (res.isSuccess()) {
+                    state.applyToTarget(revision, () -> {
+                        if (state.isGcRecording()) {
+                            state.appendGcPoints(res.getLogSeries(), res.getSourceNote());
+                        }
+                    });
                 }
             }
         }, config.getGcIntervalMs(), config.getGcIntervalMs(), TimeUnit.MILLISECONDS);
@@ -1262,18 +1832,10 @@ public class TuiApp {
         if (proc == null) {
             return;
         }
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在采集网络连接与四维聚合");
-                try {
-                    NetworkAnalysisResult net = diagnosticService.getNetworkCollector().collect(
-                            proc, state.getManualPort());
-                    state.setNetworkResult(net);
-                } finally {
-                    state.setBusyLoading(false, "");
-                }
-            }
+        submitWorker("采集网络连接", proc, false, (task, targetRevision) -> {
+            NetworkAnalysisResult net = diagnosticService.getNetworkCollector().collect(
+                    proc, state.getManualPort());
+            publishTarget(task, targetRevision, () -> state.setNetworkResult(net));
         });
     }
 
@@ -1282,24 +1844,17 @@ public class TuiApp {
         if (proc == null) {
             return;
         }
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在安全采集堆对象直方图 (无 :live)");
-                try {
-                    HeapHistogramSnapshot prev = state.getHeapSnapshot();
-                    HeapHistogramSnapshot cur = diagnosticService.getHeapHistogramCollector().capture(proc);
-                    HeapDiffResult diff = (prev != null && !prev.getItems().isEmpty() && !cur.getItems().isEmpty())
-                            ? HeapHistogramParser.diff(prev, cur)
-                            : null;
-                    state.setHeapSnapshot(cur, diff);
-                    if (!cur.getNote().isEmpty()) {
-                        state.showToast(cur.getNote(), 3500L);
-                    } else {
-                        state.showToast("堆直方图采集完成 (" + cur.getItems().size() + " 类)", 2500L);
-                    }
-                } finally {
-                    state.setBusyLoading(false, "");
+        submitWorker("采集堆直方图", proc, false, (task, targetRevision) -> {
+            HeapHistogramSnapshot prev = state.getHeapSnapshot();
+            HeapHistogramSnapshot cur = diagnosticService.getHeapHistogramCollector().capture(proc);
+            HeapDiffResult diff = (prev != null && !prev.getItems().isEmpty() && !cur.getItems().isEmpty())
+                    ? HeapHistogramParser.diff(prev, cur)
+                    : null;
+            if (publishTarget(task, targetRevision, () -> state.setHeapSnapshot(cur, diff))) {
+                if (cur.getItems().isEmpty() && !cur.getNote().isEmpty()) {
+                    task.finish(TuiTasks.Status.FAILED, cur.getNote());
+                } else {
+                    task.progress(cur.getNote().isEmpty() ? cur.getItems().size() + " 个类" : cur.getNote());
                 }
             }
         });
@@ -1312,68 +1867,55 @@ public class TuiApp {
         }
         final boolean full = state.isExportFullMode();
         final boolean mask = state.isExportMaskSensitive();
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在生成单文件离线 HTML 巡检报告");
-                try {
-                    DiagnosticReport rep = diagnosticService.runInspection(
-                            proc, full, mask, state.getManualPort(),
-                            state.getThreadDump(), state.getHotThreadReport(),
-                            state.getDiffPoolCopy(), state.getGcSamplesCopy(),
-                            state.getGcSourceDescription(), state.getNetworkResult(),
-                            state.getHeapSnapshot(), state.getHeapDiffResult());
-                    File file = ReportExporter.exportHtml(rep, config.getExportDir());
-                    state.showToast("已导出 HTML 报告: " + file.getAbsolutePath(), 5000L);
-                } catch (IOException e) {
-                    state.showToast("导出失败: " + e.getMessage(), 4000L);
-                } finally {
-                    state.setBusyLoading(false, "");
+        submitWorker("导出 HTML 巡检报告", proc, true, (task, targetRevision) -> {
+            try {
+                DiagnosticReport rep = collectInspection(proc, targetRevision, task, full, mask, true);
+                if (rep == null || !task.beginCommit()) {
+                    return;
                 }
+                File file = ReportExporter.exportHtml(rep, config.getExportDir());
+                task.progress(file.getAbsolutePath());
+            } catch (IOException e) {
+                task.finish(TuiTasks.Status.FAILED, e.getMessage());
             }
         });
     }
 
     private void triggerHostTuningAnalysis() {
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在采集宿主机资源并评估所有 VM 启动参数");
-                try {
-                    HostCapacityTuningReport report = diagnosticService.runHostCapacityTuning(state.getProcessList());
-                    state.setHostTuningReport(report);
-                    state.showToast("容量与参数评估完成（共 " + report.getVmCount() + " 个 VM，承诺占比 "
-                            + FormatUtils.formatPercent(report.getMemoryOversubscribePct()) + "）", 3000L);
-                } finally {
-                    state.setBusyLoading(false, "");
-                }
-            }
+        submitWorker("宿主机容量评估", null, false, (task, targetRevision) -> {
+            HostCapacityTuningReport report = diagnosticService.runHostCapacityTuning(state.getProcessList());
+            state.setHostTuningReport(report);
+            state.showToast("容量与参数评估完成（共 " + report.getVmCount() + " 个 VM，承诺占比 "
+                    + FormatUtils.formatPercent(report.getMemoryOversubscribePct()) + "）", 3000L);
         });
     }
 
     private void triggerHostTuningExport() {
-        workerPool.submit(new Runnable() {
-            @Override
-            public void run() {
-                state.setBusyLoading(true, "正在生成宿主机容量与参数调优 HTML 报告");
-                try {
-                    HostCapacityTuningReport rep = state.getHostTuningReport();
-                    if (rep == null) {
-                        rep = diagnosticService.runHostCapacityTuning(state.getProcessList());
-                        state.setHostTuningReport(rep);
-                    }
-                    File file = ReportExporter.exportHostTuningHtml(rep, config.getExportDir());
-                    state.showToast("已导出调优报告: " + file.getAbsolutePath(), 5000L);
-                } catch (IOException e) {
-                    state.showToast("导出失败: " + e.getMessage(), 4000L);
-                } finally {
-                    state.setBusyLoading(false, "");
+        submitWorker("导出容量调优报告", null, true, (task, targetRevision) -> {
+            try {
+                HostCapacityTuningReport rep = state.getHostTuningReport();
+                if (rep == null) {
+                    rep = diagnosticService.runHostCapacityTuning(state.getProcessList());
+                    state.setHostTuningReport(rep);
                 }
+                if (!task.beginCommit()) {
+                    return;
+                }
+                File file = ReportExporter.exportHostTuningHtml(rep, config.getExportDir());
+                task.progress(file.getAbsolutePath());
+            } catch (IOException e) {
+                task.finish(TuiTasks.Status.FAILED, e.getMessage());
             }
         });
     }
 
     private void openAiDiagnosisForCurrentTarget() {
+        AiDiagnosisSession active = state.getAiSession();
+        if (hasAiWork(active)) {
+            state.setActiveModal(AppState.ModalType.AI_DIAGNOSIS);
+            state.setAiInputFocused(false);
+            return;
+        }
         JavaProcessInfo proc = state.getSelectedProcess();
         if (state.getActiveTab() == 0) {
             List<JavaProcessInfo> list = ViewUtils.filterAndSortProcesses(state);
@@ -1457,7 +1999,7 @@ public class TuiApp {
             return;
         }
         KeyType kt = key.getKeyType();
-        if (kt == KeyType.Tab) {
+        if (kt == KeyType.Tab || kt == KeyType.ReverseTab) {
             state.setAiInputFocused(!state.isAiInputFocused());
             return;
         }
@@ -1475,6 +2017,10 @@ public class TuiApp {
         }
         if (kt == KeyType.PageDown) {
             scrollAiModal(8);
+            return;
+        }
+        if (!state.isAiInputFocused() && (kt == KeyType.Home || kt == KeyType.End)) {
+            scrollAiModal(kt == KeyType.Home ? -state.getAiModalLastMaxScroll() : state.getAiModalLastMaxScroll());
             return;
         }
 
@@ -1502,7 +2048,7 @@ public class TuiApp {
                         state.setAiInputBuffer("");
                     } else if (lowerCtrl == 's') {
                         cancelActiveAiDiagnosis();
-                        state.showToast("已停止当前 AI 流式生成", 2000L);
+                        state.showToast("已请求停止当前 AI 生成", 2000L);
                     } else if (lowerCtrl == 'n' && modal == AppState.ModalType.AI_CHAT) {
                         startNewAiChatSession();
                     } else if (lowerCtrl == 'l' && modal == AppState.ModalType.AI_CHAT) {
@@ -1532,7 +2078,6 @@ public class TuiApp {
                 saveCurrentChatDraft();
                 state.setAiChatHistoryView(false);
             }
-            cancelActiveAiDiagnosis();
             state.setAiInputFocused(false);
             state.setActiveModal(AppState.ModalType.NONE);
         } else if (lower == 'i') {
@@ -1546,7 +2091,7 @@ public class TuiApp {
             state.setAiModalScroll(state.getAiModalLastMaxScroll());
         } else if (lower == 's') {
             cancelActiveAiDiagnosis();
-            state.showToast("已停止当前 AI 流式生成", 2000L);
+            state.showToast("已请求停止当前 AI 生成", 2000L);
         } else if (lower == 'r') {
             if (modal == AppState.ModalType.AI_CHAT) {
                 retryLastFreeChatTurn();
@@ -1592,7 +2137,7 @@ public class TuiApp {
             char ctrlChar = Character.toLowerCase(key.getCharacter());
             if (ctrlChar == 's') {
                 cancelActiveAiDiagnosis();
-                state.showToast("已停止当前 AI 对话并取消审批", 2000L);
+                state.showToast("已请求停止当前 AI 对话", 2000L);
             } else if (ctrlChar == 'u' && pending.getRiskLevel() == ToolRiskLevel.HIGH) {
                 state.setAiApprovalInputBuffer("");
             }
@@ -1645,7 +2190,7 @@ public class TuiApp {
                 denyPendingApproval(pending);
             } else if (lower == 's') {
                 cancelActiveAiDiagnosis();
-                state.showToast("已停止当前 AI 对话并取消审批", 2000L);
+                state.showToast("已请求停止当前 AI 对话", 2000L);
             }
         }
     }
@@ -1731,7 +2276,6 @@ public class TuiApp {
             return;
         }
         saveCurrentChatDraft();
-        cancelActiveAiDiagnosis();
         AiDiagnosisSession next = createBlankFreeChatSession();
         state.addAndActivateAiChatSession(next);
         state.setAiInputBuffer("");
@@ -1765,7 +2309,6 @@ public class TuiApp {
             return;
         }
         saveCurrentChatDraft();
-        cancelActiveAiDiagnosis();
         AiDiagnosisSession target = state.switchAiChatSession(clamped);
         if (target == null) {
             return;
@@ -1800,9 +2343,7 @@ public class TuiApp {
         AiDiagnosisSession target = sessions.get(idx);
         boolean wasOnlySession = (sessions.size() == 1);
         int activeIdx = state.getActiveAiChatSessionIndex();
-        if (idx == activeIdx || target.snapshot().isActive()) {
-            cancelActiveAiDiagnosis();
-        }
+        cancelAi(target);
         AiDiagnosisSession fallback = wasOnlySession ? createBlankFreeChatSession() : null;
         AiDiagnosisSession nextActive = state.removeAiChatSessionAt(idx, fallback);
         if (idx == activeIdx || wasOnlySession) {
@@ -1839,7 +2380,11 @@ public class TuiApp {
         if (proc == null) {
             return;
         }
-        cancelActiveAiDiagnosis();
+        if (hasAiWork(state.getAiSession())) {
+            state.showToast("已有 AI 诊断正在执行，按 u 查看任务", 2500L);
+            return;
+        }
+        final long targetRevision = state.getTargetRevision();
 
         final AiConfig aiConfig = config.getAiConfig();
         if (!aiConfig.isConfigured()) {
@@ -1870,86 +2415,61 @@ public class TuiApp {
         state.setAiModalLastMaxScroll(0);
 
         final OpenAiChatStreamClient.StreamHandle handle = new OpenAiChatStreamClient.StreamHandle();
-        activeAiHandle.set(handle);
-
-        aiExecutor.submit(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    // 1. 收集除堆直方图之外的其他已有/补采诊断信息（显式传 null 排除堆采样）
-                    DiagnosticReport report = diagnosticService.runInspection(
-                            proc,
-                            false,
-                            state.isExportMaskSensitive(),
-                            state.getManualPort(),
-                            state.getThreadDump(),
-                            state.getHotThreadReport(),
-                            state.getDiffPoolCopy(),
-                            state.getGcSamplesCopy(),
-                            state.getGcSourceDescription(),
-                            state.getNetworkResult(),
-                            null,
-                            null);
-
-                    if (handle.isCancelled()) {
-                        session.markCancelled();
-                        return;
-                    }
-
-                    // 同步回写本次补采到的非堆维度数据，供各视图复用
-                    JavaProcessInfo currentLocked = state.getSelectedProcess();
-                    if (currentLocked != null && currentLocked.getPid() == proc.getPid()) {
-                        if (report.getDeepResource() != null) {
-                            state.setSelectedDeepResource(report.getDeepResource());
-                        }
-                        if (report.getThreadDump() != null) {
-                            state.setThreadDump(report.getThreadDump());
-                            state.setLockAnalysis(report.getLockAnalysis());
-                        }
-                        if (report.getHotThreadReport() != null) {
-                            state.setHotThreadReport(report.getHotThreadReport());
-                        }
-                        if (!report.getGcSamples().isEmpty() && state.getGcSamplesCopy().isEmpty()) {
-                            state.appendGcPoints(report.getGcSamples(),
-                                    report.getGcSummary() != null ? report.getGcSummary().getSourceDescription() : "");
-                        }
-                        if (report.getNetworkResult() != null) {
-                            state.setNetworkResult(report.getNetworkResult());
-                        }
-                        if (report.getRiskDiagnosis() != null) {
-                            state.setRiskResult(report.getRiskDiagnosis());
-                        }
-                    }
-
-                    AiDiagnosticContextBuilder.BuiltPrompt built =
-                            AiDiagnosticContextBuilder.buildUserPrompt(report);
-                    String summary = "已采集 " + proc.getAppName() + " (PID " + proc.getPid()
-                            + ") 非堆运行态信息 (" + built.getCollectedDimensions().size() + " 维)";
-                    session.recordDiagnosisInitialUserTurn(built.getPromptText(), summary);
-                    session.markStreaming(
-                            "正在接收 AI 流式诊断输出",
-                            built.getCollectedDimensions(),
-                            built.getCharCount());
-
-                    aiAgentHarness.runTurn(aiConfig, session, false, handle);
-                } catch (Exception e) {
-                    if (handle.isCancelled()) {
-                        session.markCancelled();
-                    } else {
-                        String msg = e.getMessage();
-                        session.markFailed((msg == null || msg.trim().isEmpty())
-                                ? e.getClass().getSimpleName() : msg);
-                    }
-                } finally {
-                    activeAiHandle.compareAndSet(handle, null);
-                }
+        submitAiTask(session, handle, task -> {
+            if (state.getTargetRevision() != targetRevision) {
+                session.markCancelled();
+                task.finish(TuiTasks.Status.CANCELLED, "诊断目标已切换");
+                return;
             }
+            DiagnosticReport report = collectInspection(proc, targetRevision, task, false,
+                    state.isExportMaskSensitive(), false);
+            if (report == null || handle.isCancelled()) {
+                session.markCancelled();
+                return;
+            }
+
+            // 同步回写本次补采到的非堆维度数据，供各视图复用
+            state.applyToTarget(targetRevision, () -> {
+                if (report.getDeepResource() != null) {
+                    state.setSelectedDeepResource(report.getDeepResource());
+                }
+                if (report.getThreadDump() != null) {
+                    state.setThreadDump(report.getThreadDump());
+                    state.setLockAnalysis(report.getLockAnalysis());
+                }
+                if (report.getHotThreadReport() != null) {
+                    state.setHotThreadReport(report.getHotThreadReport());
+                }
+                if (!report.getGcSamples().isEmpty() && state.getGcSamplesCopy().isEmpty()) {
+                    state.appendGcPoints(report.getGcSamples(),
+                            report.getGcSummary() != null ? report.getGcSummary().getSourceDescription() : "");
+                }
+                if (report.getNetworkResult() != null) {
+                    state.setNetworkResult(report.getNetworkResult());
+                }
+                if (report.getRiskDiagnosis() != null) {
+                    state.setRiskResult(report.getRiskDiagnosis());
+                }
+            });
+
+            AiDiagnosticContextBuilder.BuiltPrompt built =
+                    AiDiagnosticContextBuilder.buildUserPrompt(report);
+            String summary = "已采集 " + proc.getAppName() + " (PID " + proc.getPid()
+                    + ") 非堆运行态信息 (" + built.getCollectedDimensions().size() + " 维)";
+            session.recordDiagnosisInitialUserTurn(built.getPromptText(), summary);
+            session.markStreaming(
+                    "正在接收 AI 流式诊断输出",
+                    built.getCollectedDimensions(),
+                    built.getCharCount());
+
+            aiAgentHarness.runTurn(aiConfig, session, false, handle);
         });
     }
 
     private void submitAiFollowUpMessage(AppState.ModalType modal, String userText) {
         final AiConfig aiConfig = config.getAiConfig();
         if (!aiConfig.isConfigured()) {
+            state.setAiInputBuffer(userText);
             state.showToast("请先在 .env.local / start.sh 中配置 CAPY_AI_KEY / --ai-key", 3000L);
             return;
         }
@@ -1964,12 +2484,11 @@ public class TuiApp {
                 return;
             }
         }
-        if (session.snapshot().getStatus() == AiDiagnosisSession.Status.COLLECTING) {
-            state.showToast("正在收集诊断数据，请稍候完成后再追问", 2500L);
+        if (hasAiWork(session)) {
+            state.setAiInputBuffer(userText);
+            state.showToast("该会话已有任务，完成后可继续追问", 2500L);
             return;
         }
-
-        cancelActiveAiDiagnosis();
         if (modal == AppState.ModalType.AI_CHAT) {
             session.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.getAiToolMode()));
             session.setDraftInput("");
@@ -1992,7 +2511,10 @@ public class TuiApp {
             state.showToast("暂无可重试的提问，请先输入问题", 2000L);
             return;
         }
-        cancelActiveAiDiagnosis();
+        if (hasAiWork(chatSession)) {
+            state.showToast("该会话已有任务，完成后可重试", 2500L);
+            return;
+        }
         chatSession.setSystemPrompt(AiDiagnosticContextBuilder.buildFreeChatSystemPrompt(state.getAiToolMode()));
         String retried = chatSession.prepareRetryLastUserTurn("正在重试最后一次提问");
         if (retried.isEmpty()) {
@@ -2002,46 +2524,83 @@ public class TuiApp {
         dispatchAsyncSessionStream(chatSession, aiConfig);
     }
 
-    private void dispatchAsyncSessionStream(final AiDiagnosisSession session, final AiConfig aiConfig) {
-        final OpenAiChatStreamClient.StreamHandle handle = new OpenAiChatStreamClient.StreamHandle();
-        activeAiHandle.set(handle);
-        final AiToolMode toolMode = state.getAiToolMode();
+    private void dispatchAsyncSessionStream(AiDiagnosisSession session, AiConfig aiConfig) {
+        OpenAiChatStreamClient.StreamHandle handle = new OpenAiChatStreamClient.StreamHandle();
+        AiToolMode toolMode = state.getAiToolMode();
+        submitAiTask(session, handle, task -> aiAgentHarness.runTurn(aiConfig, session, toolMode, handle));
+    }
 
-        aiExecutor.submit(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    aiAgentHarness.runTurn(aiConfig, session, toolMode, handle);
-                } catch (Exception e) {
-                    if (handle.isCancelled()) {
-                        session.markCancelled();
-                    } else {
-                        String msg = e.getMessage();
-                        session.markFailed((msg == null || msg.trim().isEmpty())
-                                ? e.getClass().getSimpleName() : msg);
+    private void submitAiTask(AiDiagnosisSession session, OpenAiChatStreamClient.StreamHandle handle,
+            AiAction action) {
+        AiWork work = new AiWork(session);
+        AiDiagnosisSession.Snapshot snapshot = session.snapshot();
+        boolean chat = snapshot.getMode() == AiDiagnosisSession.Mode.FREE_CHAT;
+        String name = chat ? "AI 对话" : "AI 诊断";
+        String target = chat ? "会话 #" + snapshot.getSequenceNo() : "PID " + snapshot.getTargetPid();
+        synchronized (aiWork) {
+            aiWork.add(work);
+            try {
+                work.task = state.getTasks().submit(aiExecutor, name, target, true, () -> {
+                    handle.cancelAsync();
+                    session.markCancelled();
+                }, task -> {
+                    try {
+                        if (!task.isCancellationRequested()) {
+                            task.observe(() -> session.snapshot().getStatusMessage());
+                            action.run(task);
+                        }
+                    } catch (IOException | RuntimeException e) {
+                        if (!handle.isCancelled()) {
+                            session.markFailed(e.getMessage());
+                        }
+                    } finally {
+                        AiDiagnosisSession.Snapshot result = session.snapshot();
+                        if (task.isCancellationRequested() || result.getStatus() == AiDiagnosisSession.Status.CANCELLED) {
+                            task.finish(TuiTasks.Status.CANCELLED, result.getStatusMessage());
+                        } else if (result.getStatus() == AiDiagnosisSession.Status.FAILED) {
+                            task.finish(TuiTasks.Status.FAILED, result.getErrorMessage());
+                        } else {
+                            task.finish(TuiTasks.Status.DONE, result.getStatusMessage());
+                        }
+                        synchronized (aiWork) {
+                            aiWork.remove(work);
+                        }
                     }
-                } finally {
-                    activeAiHandle.compareAndSet(handle, null);
+                });
+                work.task.enableSessionLink();
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                aiWork.remove(work);
+                session.markFailed("AI 执行器已关闭");
+            }
+        }
+    }
+
+    private boolean hasAiWork(AiDiagnosisSession session) {
+        synchronized (aiWork) {
+            return aiWork.stream().anyMatch(work -> work.session == session);
+        }
+    }
+
+    private void cancelAi(AiDiagnosisSession session) {
+        synchronized (aiWork) {
+            for (AiWork work : aiWork) {
+                if (work.session == session) {
+                    work.task.cancel();
+                    return;
                 }
             }
-        });
+        }
     }
 
     private void cancelActiveAiDiagnosis() {
         state.setAiApprovalInputBuffer("");
-        OpenAiChatStreamClient.StreamHandle handle = activeAiHandle.getAndSet(null);
-        if (handle != null) {
-            handle.cancel();
-        }
-        AiDiagnosisSession diagSession = state.getAiSession();
-        if (diagSession != null && diagSession.snapshot().isActive()) {
-            diagSession.markCancelled();
-        }
-        List<AiDiagnosisSession> chatSessions = state.getAiChatSessionsCopy();
-        for (int i = 0; i < chatSessions.size(); i++) {
-            AiDiagnosisSession chatSession = chatSessions.get(i);
-            if (chatSession != null && chatSession.snapshot().isActive()) {
-                chatSession.markCancelled();
+        cancelAi(state.getActiveModal() == AppState.ModalType.AI_CHAT ? state.getAiChatSession() : state.getAiSession());
+    }
+
+    private void cancelAllAi() {
+        synchronized (aiWork) {
+            for (AiWork work : aiWork) {
+                work.task.cancel();
             }
         }
     }

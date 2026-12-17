@@ -33,7 +33,7 @@ public final class RiskInspectionView {
         }
 
         // 顶部评分与汇总条
-        canvas.drawBox(x, y, w, 4, "VM 一键巡检总览", false);
+        canvas.drawPanel(x, y, w, 4, "VM 一键巡检总览", false);
         TextColor scoreColor = res.getCriticalCount() > 0 ? Theme.FG_DANGER
                 : (res.getWarningCount() > 0 ? Theme.FG_WARN : Theme.FG_SUCCESS);
         String summaryLine = "健康评分: " + res.getHealthScore() + "分 [" + res.getHealthLevelLabel() + "]"
@@ -48,9 +48,9 @@ public final class RiskInspectionView {
                 "已检维度: " + join(res.getCheckedDimensions()) + "   (Enter:直达对应诊断页  r:重新体检  e:导出HTML)",
                 Theme.FG_MUTED, Theme.BG_BASE, w - 4, false);
 
-        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(x, y + 4, w, h - 4);
+        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(canvas, x, y + 4, w, h - 4, state.isDetailFocus());
         List<RiskItem> items = res.getItems();
-        canvas.drawBox(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
+        canvas.drawPanel(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
                 "风险与巡检清单 (" + items.size() + ")", !state.isDetailFocus());
 
         int innerX = layout.leftX + 1;
@@ -69,13 +69,13 @@ public final class RiskInspectionView {
                 String prefix = "[" + item.getSeverity().getLabel() + "][" + item.getCategory() + "] ";
                 String row = DisplayWidthUtils.padRightToWidth(prefix + item.getTitle(), innerW);
                 TextColor fg = severityColor(item.getSeverity());
-                TextColor bg = sel ? Theme.BG_SELECTED : Theme.BG_BASE;
+                TextColor bg = sel && !state.isDetailFocus() ? Theme.BG_SELECTED : Theme.BG_BASE;
                 canvas.drawPaddedText(innerX, layout.leftY + 1 + i, row, fg, bg, innerW, sel);
             }
         }
 
         // 右侧/下方：选中风险的实测证据与建议
-        canvas.drawBox(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "实测证据与修复建议", state.isDetailFocus());
+        canvas.drawPanel(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "实测证据与修复建议", state.isDetailFocus());
         if (!items.isEmpty()) {
             RiskItem selItem = items.get(Math.min(state.getRiskCursor(), items.size() - 1));
             List<String> lines = new ArrayList<String>();
@@ -90,9 +90,12 @@ public final class RiskInspectionView {
             lines.add("");
             lines.add("快捷操作: 按 Enter 直接跳转到 " + AppState.TAB_TITLES[selItem.getTargetTabIndex()] + " 查看明细");
             lines.add("扫描时间: " + FormatUtils.formatTimestamp(res.getScanTimeMs()));
-            canvas.drawWrappedLines(
+            int limit = canvas.drawWrappedLines(
                     layout.rightX + 2, layout.rightY + 1, layout.rightW - 4, layout.rightH - 2,
                     lines, state.getRiskDetailScroll(), Theme.FG_NORMAL);
+            if (state.isDetailFocus() && state.getRiskDetailScroll() > limit) {
+                state.setRiskDetailScroll(limit);
+            }
         }
     }
 

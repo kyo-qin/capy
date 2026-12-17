@@ -12,7 +12,7 @@ import java.util.List;
  */
 public class RenderCanvas {
 
-    private static final char[] SPARK_CHARS = new char[]{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'};
+    private static final char[] SPARK_CHARS = new char[]{'.', ':', '-', '=', '+', '*', '#', '@'};
 
     private final TextGraphics g;
     private final int width;
@@ -43,8 +43,8 @@ public class RenderCanvas {
         if (x1 >= x2 || y1 >= y2) {
             return;
         }
-        g.setBackgroundColor(bg);
-        g.setForegroundColor(Theme.FG_NORMAL);
+        g.setBackgroundColor(Theme.color(bg));
+        g.setForegroundColor(Theme.color(Theme.FG_NORMAL));
         String spaces = repeatChar(' ', x2 - x1);
         for (int row = y1; row < y2; row++) {
             g.putString(x1, row, spaces);
@@ -61,13 +61,7 @@ public class RenderCanvas {
             return;
         }
         String fitted = DisplayWidthUtils.truncateToWidth(text, avail);
-        g.setForegroundColor(fg);
-        g.setBackgroundColor(bg);
-        if (bold) {
-            g.putString(startX, y, fitted, SGR.BOLD);
-        } else {
-            g.putString(startX, y, fitted);
-        }
+        put(startX, y, fitted, fg, bg, bold);
     }
 
     public void drawPaddedText(int x, int y, String text, TextColor fg, TextColor bg, int targetCols, boolean bold) {
@@ -80,13 +74,29 @@ public class RenderCanvas {
             return;
         }
         String fitted = DisplayWidthUtils.padRightToWidth(text == null ? "" : text, avail);
-        g.setForegroundColor(fg);
-        g.setBackgroundColor(bg);
-        if (bold) {
-            g.putString(startX, y, fitted, SGR.BOLD);
+        put(startX, y, fitted, fg, bg, bold);
+    }
+
+    private void put(int x, int y, String text, TextColor fg, TextColor bg, boolean bold) {
+        boolean selected = Theme.isSelection(bg);
+        g.setForegroundColor(selected ? (Theme.isInverse(bg) ? TextColor.ANSI.DEFAULT : TextColor.ANSI.WHITE_BRIGHT)
+                : Theme.color(fg));
+        g.setBackgroundColor(Theme.color(bg));
+        if (Theme.isInverse(bg)) {
+            g.putString(x, y, text, SGR.REVERSE);
+        } else if (bold) {
+            g.putString(x, y, text, SGR.BOLD);
         } else {
-            g.putString(startX, y, fitted);
+            g.putString(x, y, text);
         }
+    }
+
+    public void drawPanel(int x, int y, int w, int h, String title, boolean focused) {
+        if (w < 4 || h < 3 || x >= width || y >= height) {
+            return;
+        }
+        drawText(x + 1, y, (focused ? "> " : "  ") + title,
+                focused ? Theme.FG_ACCENT : Theme.FG_PRIMARY, Theme.BG_BASE, w - 2, true);
     }
 
     public void drawBox(int x, int y, int w, int h, String title, boolean active) {
@@ -100,16 +110,16 @@ public class RenderCanvas {
         }
         TextColor borderColor = active ? Theme.FG_BORDER_ACTIVE : Theme.FG_BORDER;
         fillRect(x, y, maxW, maxH, Theme.BG_BASE);
-        g.setForegroundColor(borderColor);
-        g.setBackgroundColor(Theme.BG_BASE);
+        g.setForegroundColor(Theme.color(borderColor));
+        g.setBackgroundColor(Theme.color(Theme.BG_BASE));
 
-        String topLine = "┌" + repeatChar('─', maxW - 2) + "┐";
-        String botLine = "└" + repeatChar('─', maxW - 2) + "┘";
+        String topLine = "+" + repeatChar('-', maxW - 2) + "+";
+        String botLine = topLine;
         g.putString(x, y, topLine);
         g.putString(x, y + maxH - 1, botLine);
         for (int r = 1; r < maxH - 1; r++) {
-            g.setCharacter(x, y + r, '│');
-            g.setCharacter(x + maxW - 1, y + r, '│');
+            g.setCharacter(x, y + r, '|');
+            g.setCharacter(x + maxW - 1, y + r, '|');
         }
         if (title != null && !title.isEmpty() && maxW > 6) {
             String t = " " + DisplayWidthUtils.truncateToWidth(title, maxW - 6) + " ";
@@ -125,14 +135,10 @@ public class RenderCanvas {
         double clamped = Math.max(0.0, Math.min(100.0, Double.isNaN(pct) ? 0.0 : pct));
         int filled = (int) Math.round((clamped / 100.0) * avail);
         if (filled > 0) {
-            g.setForegroundColor(fillColor);
-            g.setBackgroundColor(Theme.BG_BASE);
-            g.putString(x, y, repeatChar('█', filled));
+            drawText(x, y, repeatChar('#', filled), fillColor, Theme.BG_BASE, filled, false);
         }
         if (filled < avail) {
-            g.setForegroundColor(Theme.FG_MUTED);
-            g.setBackgroundColor(Theme.BG_BASE);
-            g.putString(x + filled, y, repeatChar('░', avail - filled));
+            drawText(x + filled, y, repeatChar('-', avail - filled), Theme.FG_MUTED, Theme.BG_BASE, avail - filled, false);
         }
     }
 
@@ -167,7 +173,7 @@ public class RenderCanvas {
             List<String> rawLines,
             int scrollOffset,
             TextColor defaultFg) {
-        if (w <= 0 || h <= 0 || rawLines == null) {
+        if (w <= 0 || h <= 0 || x >= width || y >= height || rawLines == null) {
             return 0;
         }
         List<String> wrapped = new java.util.ArrayList<String>();
@@ -179,12 +185,10 @@ public class RenderCanvas {
         for (int r = 0; r < h && offset + r < wrapped.size(); r++) {
             String line = wrapped.get(offset + r);
             TextColor fg = defaultFg;
-            if (line.contains("严重") || line.contains("DEADLOCK") || line.contains("死锁")) {
+            if (line.startsWith("严重") || line.startsWith("DEADLOCK")) {
                 fg = Theme.FG_DANGER;
-            } else if (line.contains("警告") || line.contains("waiting to lock") || line.contains("BLOCKED")) {
+            } else if (line.startsWith("警告") || line.contains("waiting to lock") || line.contains("BLOCKED")) {
                 fg = Theme.FG_WARN;
-            } else if (line.contains("- locked") || line.contains("建议")) {
-                fg = Theme.FG_SUCCESS;
             }
             drawText(x, y + r, line, fg, Theme.BG_BASE, w, false);
         }

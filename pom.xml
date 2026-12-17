@@ -6,7 +6,7 @@
 
     <groupId>com.capy</groupId>
     <artifactId>capy</artifactId>
-    <version>0.1.0-preview.4</version>
+    <version>0.1.0-preview.6</version>
     <packaging>jar</packaging>
 
     <name>Capy — 终端 AIOps 与 Shell AI Harness</name>
@@ -21,6 +21,7 @@
         <opentelemetry.proto.version>1.7.0-alpha</opentelemetry.proto.version>
         <opentelemetry.javaagent.version>2.20.0</opentelemetry.javaagent.version>
         <opentelemetry.sdk.version>1.54.0</opentelemetry.sdk.version>
+        <cfr.version>0.152</cfr.version>
         <capy.version>${project.version}</capy.version>
     </properties>
 
@@ -46,6 +47,11 @@
             <groupId>com.googlecode.lanterna</groupId>
             <artifactId>lanterna</artifactId>
             <version>${lanterna.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.benf</groupId>
+            <artifactId>cfr</artifactId>
+            <version>${cfr.version}</version>
         </dependency>
         <dependency>
             <groupId>junit</groupId>

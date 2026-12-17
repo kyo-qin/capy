@@ -16,7 +16,8 @@ import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
@@ -30,44 +31,86 @@ public final class RequestStackExtension implements AutoConfigurationCustomizerP
                 builder.addSpanProcessor(new RequestStackProcessor()));
     }
 
-    private static final class RequestStackProcessor implements ExtendedSpanProcessor {
-        private static final int INTERVAL_MS = 25;
-        private static final int MAX_DEPTH = 24;
-        private static final String HTTP_SERVER_SCOPE = "io.opentelemetry.java-http-server";
+    static final class RequestStackProcessor implements ExtendedSpanProcessor {
+        private static final int INTERVAL_MS = 15;
+        private static final int MAX_INTERVAL_MS = 2000;
+        private static final int MAX_DEPTH = 96;
+        private static final int DEFAULT_MAX_CONCURRENT = 256;
+        private static final long MAX_TRACK_NANOS = TimeUnit.MINUTES.toNanos(10);
         private static final AttributeKey<String> HTTP_METHOD = AttributeKey.stringKey("http.request.method");
         private static final AttributeKey<String> LEGACY_HTTP_METHOD = AttributeKey.stringKey("http.method");
+        private static final AttributeKey<String> RPC_SYSTEM = AttributeKey.stringKey("rpc.system");
         private final ThreadMXBean threads = ManagementFactory.getThreadMXBean();
-        private final ConcurrentLinkedQueue<ActiveRequest> active = new ConcurrentLinkedQueue<ActiveRequest>();
-        private final Semaphore slots = new Semaphore(64);
+        private final ConcurrentHashMap<String, ActiveRequest> active = new ConcurrentHashMap<String, ActiveRequest>();
+        private final Semaphore slots = new Semaphore(resolveMaxConcurrent());
         private final ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "capy-request-stack");
             thread.setDaemon(true);
             return thread;
         });
 
-        private RequestStackProcessor() {
+        RequestStackProcessor() {
             sampler.scheduleWithFixedDelay(this::sample, INTERVAL_MS, INTERVAL_MS, TimeUnit.MILLISECONDS);
+        }
+
+        private static int resolveMaxConcurrent() {
+            String value = System.getProperty("capy.request.stack.max.concurrent");
+            if (value == null || value.trim().isEmpty()) {
+                return DEFAULT_MAX_CONCURRENT;
+            }
+            try {
+                int parsed = Integer.parseInt(value.trim());
+                return Math.max(1, Math.min(2048, parsed));
+            } catch (NumberFormatException e) {
+                return DEFAULT_MAX_CONCURRENT;
+            }
+        }
+
+        private static boolean hasHttpMethod(ReadableSpan span) {
+            return span.getAttribute(HTTP_METHOD) != null || span.getAttribute(LEGACY_HTTP_METHOD) != null;
         }
 
         @Override
         public void onStart(Context parent, ReadWriteSpan span) {
-            if (span.getKind() == SpanKind.SERVER && span.getSpanContext().isSampled()
-                    && HTTP_SERVER_SCOPE.equals(span.getInstrumentationScopeInfo().getName()) && slots.tryAcquire()) {
-                active.add(new ActiveRequest(span, Thread.currentThread().getId()));
+            if (span.getKind() != SpanKind.SERVER || !span.getSpanContext().isSampled()) {
+                return;
+            }
+            // 明确属于非 HTTP RPC 调用时直接跳过，避免浪费采集槽位。
+            if (span.getAttribute(RPC_SYSTEM) != null && !hasHttpMethod(span)) {
+                return;
+            }
+            String spanId = span.getSpanContext().getSpanId();
+            if (spanId.isEmpty() || !slots.tryAcquire()) {
+                return;
+            }
+            ActiveRequest request = new ActiveRequest(span, Thread.currentThread().getId());
+            if (active.putIfAbsent(spanId, request) != null) {
+                slots.release();
             }
         }
 
         private void sample() {
             long now = System.nanoTime();
-            for (ActiveRequest request : active) {
-                if (now - request.started < TimeUnit.MILLISECONDS.toNanos(INTERVAL_MS) || !request.canSample()) {
+            for (Map.Entry<String, ActiveRequest> entry : active.entrySet()) {
+                ActiveRequest request = entry.getValue();
+                if (now - request.started > MAX_TRACK_NANOS) {
+                    if (active.remove(entry.getKey(), request)) {
+                        try {
+                            request.cancel();
+                        } finally {
+                            slots.release();
+                        }
+                    }
+                    continue;
+                }
+                if (!request.shouldSample(now)) {
                     continue;
                 }
                 try {
                     long timestamp = System.currentTimeMillis();
                     ThreadInfo info = threads.getThreadInfo(request.threadId, MAX_DEPTH);
                     if (info != null && info.getStackTrace().length > 0) {
-                        request.add(new StackSample(timestamp, info));
+                        request.add(new StackSample(timestamp, info), now);
                     }
                 } catch (SecurityException e) {
                     sampler.shutdown();
@@ -81,16 +124,14 @@ public final class RequestStackExtension implements AutoConfigurationCustomizerP
             if (span.getKind() != SpanKind.SERVER) {
                 return;
             }
-            for (ActiveRequest request : active) {
-                if (request.span == span && active.remove(request)) {
-                    try {
-                        boolean synchronousHttp = request.threadId == Thread.currentThread().getId()
-                                && (span.getAttribute(HTTP_METHOD) != null || span.getAttribute(LEGACY_HTTP_METHOD) != null);
-                        request.finish(synchronousHttp);
-                    } finally {
-                        slots.release();
-                    }
-                    return;
+            ActiveRequest request = active.remove(span.getSpanContext().getSpanId());
+            if (request != null) {
+                try {
+                    boolean synchronousHttp = request.threadId == Thread.currentThread().getId()
+                            && hasHttpMethod(span);
+                    request.finish(synchronousHttp);
+                } finally {
+                    slots.release();
                 }
             }
         }
@@ -107,44 +148,93 @@ public final class RequestStackExtension implements AutoConfigurationCustomizerP
 
         @Override
         public void onEnd(ReadableSpan span) {
+            if (span.getKind() != SpanKind.SERVER) {
+                return;
+            }
+            ActiveRequest request = active.remove(span.getSpanContext().getSpanId());
+            if (request != null) {
+                try {
+                    request.cancel();
+                } finally {
+                    slots.release();
+                }
+            }
         }
 
         @Override
         public boolean isEndRequired() {
-            return false;
+            return true;
         }
 
         @Override
         public CompletableResultCode shutdown() {
             sampler.shutdownNow();
+            for (Map.Entry<String, ActiveRequest> entry : active.entrySet()) {
+                ActiveRequest request = entry.getValue();
+                if (active.remove(entry.getKey(), request)) {
+                    try {
+                        request.cancel();
+                    } finally {
+                        slots.release();
+                    }
+                }
+            }
             return CompletableResultCode.ofSuccess();
         }
     }
 
-    private static final class ActiveRequest {
-        private static final int MAX_SAMPLES = 24;
+    static final class ActiveRequest {
+        static final int MAX_SAMPLES = 32;
+        private static final long MAX_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(RequestStackProcessor.MAX_INTERVAL_MS);
         private final ReadWriteSpan span;
         private final long threadId;
         private final long started = System.nanoTime();
         private final List<StackSample> samples = new ArrayList<StackSample>();
+        private long intervalNanos = TimeUnit.MILLISECONDS.toNanos(RequestStackProcessor.INTERVAL_MS);
+        private long nextSampleNanos = started + intervalNanos;
         private boolean finished;
 
-        private ActiveRequest(ReadWriteSpan span, long threadId) {
+        ActiveRequest(ReadWriteSpan span, long threadId) {
             this.span = span;
             this.threadId = threadId;
         }
 
-        private synchronized boolean canSample() {
-            return !finished && samples.size() < MAX_SAMPLES;
+        synchronized boolean shouldSample(long now) {
+            return !finished && now >= nextSampleNanos;
         }
 
-        private synchronized void add(StackSample sample) {
-            if (!finished && samples.size() < MAX_SAMPLES) {
-                samples.add(sample);
+        synchronized void add(StackSample sample, long now) {
+            if (finished) {
+                return;
             }
+            // 长慢请求达到采样上限时，折半稀释旧样本并翻倍采样间隔，确保覆盖全生命周期。
+            if (samples.size() >= MAX_SAMPLES) {
+                List<StackSample> thinned = new ArrayList<StackSample>(MAX_SAMPLES / 2 + 1);
+                for (int i = 0; i < samples.size(); i += 2) {
+                    thinned.add(samples.get(i));
+                }
+                samples.clear();
+                samples.addAll(thinned);
+                intervalNanos = Math.min(intervalNanos * 2L, MAX_INTERVAL_NANOS);
+            }
+            samples.add(sample);
+            nextSampleNanos = now + intervalNanos;
         }
 
-        private synchronized void finish(boolean synchronousHttp) {
+        synchronized int sampleCount() {
+            return samples.size();
+        }
+
+        synchronized long currentIntervalNanos() {
+            return intervalNanos;
+        }
+
+        synchronized void cancel() {
+            finished = true;
+            samples.clear();
+        }
+
+        synchronized void finish(boolean synchronousHttp) {
             finished = true;
             if (synchronousHttp) {
                 for (StackSample sample : samples) {
@@ -155,22 +245,31 @@ public final class RequestStackExtension implements AutoConfigurationCustomizerP
                             .build(), sample.timestamp, TimeUnit.MILLISECONDS);
                 }
             }
+            samples.clear();
         }
     }
 
-    private static final class StackSample {
+    static final class StackSample {
         private final long timestamp;
         private final String state;
         private final String frames;
 
-        private StackSample(long timestamp, ThreadInfo info) {
+        StackSample(long timestamp, ThreadInfo info) {
+            this(timestamp, info.getThreadState().name(), formatFrames(info.getStackTrace()));
+        }
+
+        StackSample(long timestamp, String state, String frames) {
             this.timestamp = timestamp;
-            state = info.getThreadState().name();
+            this.state = state;
+            this.frames = frames;
+        }
+
+        private static String formatFrames(StackTraceElement[] trace) {
             StringBuilder stack = new StringBuilder();
-            for (StackTraceElement frame : info.getStackTrace()) {
+            for (StackTraceElement frame : trace) {
                 stack.append(frame).append('\n');
             }
-            frames = stack.toString();
+            return stack.toString();
         }
     }
 }

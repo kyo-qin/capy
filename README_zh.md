@@ -75,21 +75,22 @@ Capy 内置 OTLP 接收端，压测采集无需已有 APM。Capy 与被测应用
 
 将所需 JAR 放在同一目录。从源码构建时，文件均在 `target/` 中。检测到扩展后，Capy 会在生成的参数中加入 `-Dotel.javaagent.extensions`。
 
-1. 在 TUI 按大写 `O` 打开遥测窗口，再按 `Enter` 启动接收端。默认监听 `127.0.0.1:4318`，可在启动 Capy 时用 `--otlp-port` 修改。
-2. 按 `Tab` 查看生成的 Agent 参数，或按 `w` 保存到采集目录的 `agent-args.txt`。将参数加到被测应用的 JVM 启动命令中，放在 `-jar` 之前，然后重启应用。可用[本地调试靶机](#本地调试靶机-agentapp)验证。
-3. 发起压测。窗口显示最近 60 秒按 P95 排序的 HTTP 接口 Top 10，以及样本数、P50 和 P99。按 `b` 启停 Web 查看。默认地址为 `http://127.0.0.1:8088`，可用 `--otlp-web-port` 修改。Web 每 2 秒刷新内存中的接口、JVM 和池指标，有新增数据时每 15 秒生成 HTML 快照。按 `Esc` 返回诊断台，采集会继续。
-4. 按 `r` 生成报告快照，或按 `Enter` 停止采集并生成最终报告。默认路径为 `reports/otlp-*/analysis.html`，原始 Trace 和指标也会以 OTLP Protobuf 格式保存在对应目录。Web 已开启时，停止采集后仍可查看和下载最终报告。
+1. 在 TUI 按 `o` 打开遥测窗口，再按 `Enter` 启动接收端。默认监听 `127.0.0.1:4318`，可在启动 Capy 时用 `--otlp-port` 修改；默认生成 10% Trace 采样与 gzip 压缩传输（可用 `--otlp-sample-rate` 调整，如全量 `1.0`），并按 256 MiB 压缩上限自动滚动淘汰最旧 Trace（可用 `--otlp-max-mb` 调整，指标持续保留不中断）。
+2. 按 `v` 查看生成的 Agent 参数，或按 `w` 保存到采集目录的 `agent-args.txt`。将参数加到被测应用的 JVM 启动命令中，放在 `-jar` 之前，然后重启应用。可用[本地调试靶机](#本地调试靶机-agentapp)验证。
+3. 发起压测。窗口显示最近 60 秒按 P95 排序的 HTTP 接口 Top 10，以及样本数、P50 和 P99。按 `b` 启停 Web 查看。默认监听 `127.0.0.1:8088`（可用 `--otlp-web-port` 修改端口）。跨机访问需要指定 `--otlp-web-host` 并设置环境变量 `CAPY_OTLP_WEB_TOKEN`，浏览器使用用户名 `capy` 和该口令登录。经不受信任的网络访问时，使用 SSH 隧道或 HTTPS 反向代理。Web 每 2 秒刷新内存中的接口、JVM 和池指标，有新增数据时每 15 秒生成 HTML 快照。按 `Esc` 返回诊断台，采集会继续。
+4. 按 `r` 生成报告快照，或按 `Enter` 停止采集并生成最终报告。默认路径为 `reports/otlp-*/analysis.html`，原始 Trace 和指标也会以 gzip 压缩的 OTLP Protobuf（`.pb.gz`）格式保存在对应目录。Web 已开启时，停止采集后仍可查看和下载最终报告。
 
 ### 报告内容
 
 - **接口耗时与 SQL**。以相同时间刻度对比同一接口的典型请求（P50）和最慢请求，展示已采集的子调用及其耗时、SQL 文本，以及子调用未覆盖的时间段。JDBC 绑定参数保留为 `?`。
-- **请求线程栈**。启用扩展后，可在 JDK `HttpServer` 同步请求的瀑布图中查看落在未覆盖区间内的栈样本。
+- **请求线程栈**。启用扩展后，可在主流同步 HTTP 容器（Tomcat / Jetty / Servlet / JDK `HttpServer`）请求瀑布图中查看落在未覆盖区间内的栈样本，并针对长慢请求动态调整步长以覆盖全生命周期。默认高亮业务代码、展示业务热点并折叠 Spring/容器/代理帧（可一键切换完整栈，也可用 `--app-pkg` 或在遥测窗口按 `p` 实时指定多个业务包前缀）。
 - **池级监控**。启用扩展后，可查看 `ThreadPoolExecutor` 的线程数、忙闲状态、队列深度及峰值。HikariCP 需启用 `registerMbeans`，Jedis 需启用 Commons Pool2 JMX。连接池指标包括连接上限、活跃和空闲连接数、等待线程数及峰值。
+- **AI 压测诊断（可选）**。配置模型后，在 TUI 按 `a`、在 Web 点击「提交 AI 分析」，或运行 `java -jar target/capy.jar --otlp-analyze <采集目录> --otlp-ai`，将接口分位、调用链、采集到的 SQL、线程栈和池指标发给配置的模型。通过 TUI 的 `c` 或 `--code-path` 指定本次部署的 JAR 或类目录，可一并提交热点类反编译片段。诊断结果写入 `analysis.html`，停止采集、导出和定时刷新会复用已有结果。
 
 也可在命令行单独启动接收端：
 
 ```bash
-java -jar target/capy.jar --otlp-receive --out ./reports
+java -jar target/capy.jar --otlp-receive --out ./reports --otlp-sample-rate 0.1 --otlp-max-mb 256
 ```
 
 ## 核心特性
@@ -111,8 +112,8 @@ java -jar target/capy.jar --otlp-receive --out ./reports
 
 无需引入任何重型 AI 框架依赖，基于标准 `HttpURLConnection` 实现原生流式 SSE（支持推理模型思考流 `reasoning_content`）与最多 6 轮 OpenAI Function Calling ReAct 编排循环：
 
-- **应用 AI 诊断（按 `I`）**：自动收集除堆直方图外的全量运行态信息（进程/系统资源、风险体检、JStack 与线程池、锁竞争、CPU 热点、多帧对比、GC、网络、容量调优），流式输出诊断结论，并支持携带完整诊断上下文多轮追问（追问阶段支持按当前权限档位调用本地工具）。
-- **黑屏多会话咨询（按 `C`）**：无需锁定任何 Java 进程即可在黑屏终端内直接调用公网或内网 OpenAI 兼容服务进行多轮咨询；支持随时按 `n` / `Ctrl+N` 开启新会话，按 `h` / `Ctrl+L` 打开内存历史会话列表并切回任意对话继续追问（也可用 `[` / `]` 快速切换、`d` 删除会话），按 `w` 导出为 Markdown。
+- **应用 AI 诊断（按 `z`）**：自动收集除堆直方图外的全量运行态信息（进程/系统资源、风险体检、JStack 与线程池、锁竞争、CPU 热点、多帧对比、GC、网络、容量调优），流式输出诊断结论，并支持携带完整诊断上下文多轮追问（追问阶段支持按当前权限档位调用本地工具）。
+- **黑屏多会话咨询（按 `t`）**：无需锁定任何 Java 进程即可在黑屏终端内直接调用公网或内网 OpenAI 兼容服务进行多轮咨询；支持随时按 `n` / `Ctrl+N` 开启新会话，按 `h` / `Ctrl+L` 打开内存历史会话列表并切回任意对话继续追问（也可用 `[` / `]` 快速切换、`d` 删除会话），按 `w` 导出为 Markdown。
 - **默认「只读+审批运维」模式**：开箱即启用只读工具自动查证与中高危运维指令人工审批能力，无需额外手动切换开关。
 - **4 类只读自动工具（免确认）**：
   - `list_java_processes`：列出本机全部 Java 进程及资源占用
@@ -146,14 +147,19 @@ CAPY_AI_MODEL="deepseek-chat"
 | `↑` / `↓` 或 `j` / `k` | 移动光标或滚动详情 |
 | `Tab` | 切换列表 / 详情焦点（AI 弹窗内切换输入 / 浏览模式） |
 | `Enter` | `[1]`/`[0]` 锁定或取消锁定目标；AI 弹窗浏览态切入输入 |
-| `I`（大写） | 对选中/锁定应用执行 AI 流式辅助诊断（排除堆直方图） |
-| `O`（大写） | 打开遥测采集窗口 |
-| `C`（大写） | 打开独立的 AI 多轮对话窗口（黑屏内网自由咨询） |
+| `z` | 对选中/锁定应用执行 AI 流式辅助诊断（排除堆直方图） |
+| `o` | 打开遥测采集窗口 |
+| `t` | 打开独立的 AI 多轮对话窗口（黑屏内网自由咨询） |
+| `m` / `Ctrl+P` | 打开命令菜单并搜索当前工作区的操作 |
+| `u` | 查看后台任务。在任务面板按 `x` 取消所选任务，按 `Enter` 打开所选 AI 任务的会话 |
+| `Esc` | 返回上一层，正在运行的采集和生成继续。待审批时拒绝本次操作 |
 | `n` / `Ctrl+N` | 在 AI 对话内开启新会话（原会话保留在内存历史中） |
 | `h` / `Ctrl+L` 或 `[`/`]` | 打开历史会话列表切回旧对话（列表内 `d` 删除），或快速前后切换会话 |
 | `y` / `n` / `YES+Enter` | 审批面板内确认执行中危（`y`）或高危（输入大写 `YES` 回车）指令，或拒绝（`n`/`Esc`） |
 | `s` / `Ctrl+S` / `r` / `w` / `f` | AI 弹窗内：停止流式或中断命令 / 重试重诊 / 导出 Markdown / 切换跟随底部 |
 | `r` / `e` / `?` / `q` | 刷新当前视图 / 导出 HTML / 查看帮助 / 退出 |
+
+窗口至少需要 60 列、18 行。窄屏使用单面板，通过 `Tab` 在可用的列表和详情间切换。设置 `NO_COLOR=1` 使用无彩模式。可用 `CAPY_TUI_COLOR` 指定 `none`、`16`、`256` 或 `truecolor`。
 
 ## 本地调试靶机 (agentApp)
 
@@ -170,7 +176,7 @@ JAVA_OPTS="-Dagent.deadlock=true -Dagent.port=18081" ./agentApp/start.sh
 ./agentApp/stop.sh
 ```
 
-验证压测采集时，先在 Capy 按 `O`、`Enter` 启动接收端，再在另一个终端运行：
+验证压测采集时，先在 Capy 按 `o`、`Enter` 启动接收端，再在另一个终端运行：
 
 ```bash
 ./agentApp/start.sh --with-agent --http-load
@@ -189,13 +195,13 @@ tail -f agentApp/logs/http-load.log
 
 ![应用发现与深度资源体检](./docs/screenshots/process-discovery.jpg)
 
-### AI 流式辅助诊断（按 `I`）
+### AI 流式辅助诊断（按 `z`）
 
 自动汇聚进程、线程、锁竞争、GC、网络与容量调优数据，流式输出 `P0`/`P1`/`P2` 分级优化建议与后续排查指引，并支持携带上下文继续追问。
 
 ![AI 流式辅助诊断](./docs/screenshots/ai-diagnosis.jpg)
 
-### AI 多轮对话与工具 Harness（按 `C`）
+### AI 多轮对话与工具 Harness（按 `t`）
 
 支持在终端内直接发起多轮咨询、开启新会话并随时从历史列表切回旧对话继续追问，同时按需自主调用白名单工具（如 `list_java_processes`）核实真实进程与宿主机状态。
 

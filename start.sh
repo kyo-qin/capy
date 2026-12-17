@@ -65,7 +65,7 @@ export CAPY_AI_KEY="$AI_API_KEY"
 export CAPY_AI_MODEL="$AI_MODEL"
 
 if [[ -z "$CAPY_AI_KEY" ]]; then
-  echo "[提示] 尚未配置 CAPY_AI_KEY（TUI 中按 I 进行应用AI诊断 / 按 C 进行AI多轮对话；可在 .env.local 中填写）"
+  echo "[提示] 尚未配置 CAPY_AI_KEY（TUI 中按 z 进行应用AI诊断 / 按 t 进行AI多轮对话；可在 .env.local 中填写）"
 fi
 
 echo "$$" > "$PID_FILE"

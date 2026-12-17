@@ -9,6 +9,7 @@ import com.capy.model.JavaProcessInfo;
 import com.capy.otlp.OtlpAgentArguments;
 import com.capy.otlp.OtlpReceiver;
 import com.capy.report.ConsoleInspectionPrinter;
+import com.capy.report.OtlpReportExporter;
 import com.capy.report.ReportExporter;
 import com.capy.tui.TuiApp;
 
@@ -27,7 +28,7 @@ import java.util.List;
  */
 public final class Main {
 
-    private static final String DEFAULT_VERSION = "0.1.0-preview.4";
+    private static final String DEFAULT_VERSION = "0.1.0-preview.6";
     private static final String VERSION = resolveVersion();
 
     private Main() {
@@ -74,6 +75,10 @@ public final class Main {
             runOtlpReceiver(config);
             return;
         }
+        if (config.getRunMode() == AppConfig.RunMode.OTLP_ANALYZE) {
+            runOtlpAnalyze(config);
+            return;
+        }
 
         try {
             new TuiApp(config).run();
@@ -86,7 +91,9 @@ public final class Main {
     private static void runOtlpReceiver(AppConfig config) {
         try {
             Path agent = OtlpAgentArguments.getAgentPath();
-            OtlpReceiver receiver = new OtlpReceiver(config.getOtlpPort(), Paths.get(config.getExportDir()), System.out);
+            Path extension = OtlpAgentArguments.getExtensionPath(agent);
+            OtlpReceiver receiver = new OtlpReceiver(config.getOtlpPort(), Paths.get(config.getExportDir()),
+                    System.out, config.getOtlpMaxCaptureBytes());
             Runtime.getRuntime().addShutdownHook(new Thread(receiver::close, "capy-otlp-shutdown"));
             receiver.start();
 
@@ -95,13 +102,54 @@ public final class Main {
             if (!Files.isRegularFile(agent)) {
                 System.out.println("请将 OpenTelemetry Java Agent JAR 放到：" + agent);
             }
+            if (!Files.isRegularFile(extension)) {
+                System.out.println("提示：未检测到 " + extension.getFileName()
+                        + "，将无法采集请求线程栈和池级指标，请将其与 opentelemetry-javaagent.jar 放在同一目录：" + extension);
+            }
             System.out.println("在被测应用的 -jar 之前加入以下 JVM 参数：");
-            for (String argument : OtlpAgentArguments.forReceiver(receiver, agent)) {
+            for (String argument : OtlpAgentArguments.forReceiver(receiver, agent, config.getOtlpSampleRate())) {
                 System.out.println("  " + argument);
             }
             System.out.println("按 Ctrl+C 停止接收。");
         } catch (IOException | URISyntaxException e) {
             System.err.println("启动 OTLP/HTTP 接收服务失败：" + e.getMessage());
+            System.exit(1);
+        }
+    }
+
+    private static void runOtlpAnalyze(AppConfig config) {
+        String rawDir = config.getOtlpAnalyzeDir();
+        if (rawDir == null || rawDir.trim().isEmpty()) {
+            System.err.println("请指定要分析的 OTLP 采集目录（例如: --otlp-analyze ./reports/otlp-20261210-190000）");
+            System.exit(2);
+            return;
+        }
+        Path captureDir = Paths.get(rawDir).toAbsolutePath().normalize();
+        if (!Files.isDirectory(captureDir)) {
+            System.err.println("采集目录不存在: " + captureDir);
+            System.exit(1);
+            return;
+        }
+        boolean runAi = config.isOtlpAiEnabled() && config.getAiConfig().isConfigured();
+        System.out.println("正在分析采集目录: " + captureDir);
+        try {
+            if (runAi) {
+                System.out.println("正在向 " + config.getAiConfig().getModel() + " 提交遥测诊断数据。");
+                OtlpReportExporter.AiCacheSummary summary = OtlpReportExporter.analyze(
+                        captureDir, config.getAppPackages(), config.getCodePaths(), config.getAiConfig(),
+                        progress -> System.out.println("  " + progress), null);
+                if (!summary.success) {
+                    System.err.println("AI 分析" + (summary.status == OtlpReportExporter.AiStatus.PARTIAL
+                            ? "仅收到部分正文：" : "未完成：")
+                            + (summary.errorMessage.isEmpty() ? "采集目录没有可分析数据。" : summary.errorMessage));
+                }
+            } else if (config.isOtlpAiEnabled()) {
+                System.err.println("未配置 AI Key，正在生成基础遥测报告。");
+            }
+            Path report = OtlpReportExporter.export(captureDir, config.getAppPackages());
+            System.out.println("压测分析报告已生成: " + report);
+        } catch (IOException e) {
+            System.err.println("生成压测分析报告失败: " + e.getMessage());
             System.exit(1);
         }
     }
@@ -200,6 +248,13 @@ public final class Main {
         String aiModel = null;
         int otlpPort = 4318;
         int otlpWebPort = 8088;
+        String otlpWebHost = AppConfig.DEFAULT_OTLP_WEB_HOST;
+        double otlpSampleRate = AppConfig.DEFAULT_OTLP_SAMPLE_RATE;
+        long otlpMaxCaptureBytes = AppConfig.DEFAULT_OTLP_MAX_CAPTURE_BYTES;
+        List<String> appPackages = new ArrayList<String>();
+        List<String> codePaths = new ArrayList<String>();
+        String otlpAnalyzeDir = null;
+        boolean otlpAiEnabled = false;
 
         if (args != null) {
             for (int i = 0; i < args.length; i++) {
@@ -221,6 +276,11 @@ public final class Main {
                     mode = AppConfig.RunMode.TUNE;
                 } else if ("--otlp-receive".equals(arg)) {
                     mode = AppConfig.RunMode.OTLP_RECEIVER;
+                } else if ("--otlp-analyze".equals(arg)) {
+                    mode = AppConfig.RunMode.OTLP_ANALYZE;
+                    otlpAnalyzeDir = requireValue(args, ++i, arg);
+                } else if ("--otlp-ai".equals(arg)) {
+                    otlpAiEnabled = true;
                 } else if ("--otlp-port".equals(arg)) {
                     otlpPort = parseIntArg(requireValue(args, ++i, arg), arg);
                     if (otlpPort < 0 || otlpPort > 65535) {
@@ -231,6 +291,28 @@ public final class Main {
                     if (otlpWebPort < 0 || otlpWebPort > 65535) {
                         throw new IllegalArgumentException("--otlp-web-port 需要 0 到 65535 之间的整数");
                     }
+                } else if ("--otlp-web-host".equals(arg)) {
+                    otlpWebHost = requireValue(args, ++i, arg).trim();
+                    if (otlpWebHost.isEmpty()) {
+                        throw new IllegalArgumentException("--otlp-web-host 不能为空");
+                    }
+                } else if ("--otlp-sample-rate".equals(arg)) {
+                    otlpSampleRate = parseDoubleArg(requireValue(args, ++i, arg), arg);
+                    if (!Double.isFinite(otlpSampleRate) || otlpSampleRate <= 0.0 || otlpSampleRate > 1.0) {
+                        throw new IllegalArgumentException("--otlp-sample-rate 需要大于 0 且不超过 1 的小数（例如 0.1 或 1.0）");
+                    }
+                } else if ("--otlp-max-mb".equals(arg)) {
+                    int maxMb = parseIntArg(requireValue(args, ++i, arg), arg);
+                    if (maxMb < 1 || maxMb > 1048576) {
+                        throw new IllegalArgumentException("--otlp-max-mb 需要 1 到 1048576 之间的整数");
+                    }
+                    otlpMaxCaptureBytes = maxMb * 1024L * 1024L;
+                } else if ("--app-pkg".equals(arg)) {
+                    String val = requireValue(args, ++i, arg);
+                    appPackages.addAll(Arrays.asList(val.split(",")));
+                } else if ("--code-path".equals(arg)) {
+                    String val = requireValue(args, ++i, arg);
+                    codePaths.addAll(Arrays.asList(val.split("[,，;；]+")));
                 } else if ("--out".equals(arg)) {
                     exportDir = requireValue(args, ++i, arg);
                 } else if ("--jdk-home".equals(arg)) {
@@ -262,10 +344,28 @@ public final class Main {
             }
         }
 
+        if (otlpAiEnabled && mode != AppConfig.RunMode.OTLP_ANALYZE) {
+            throw new IllegalArgumentException("--otlp-ai 需要与 --otlp-analyze 同用");
+        }
+
+        if (appPackages.isEmpty()) {
+            String envPkgs = System.getenv("CAPY_APP_PACKAGES");
+            if (envPkgs != null && !envPkgs.trim().isEmpty()) {
+                appPackages.addAll(Arrays.asList(envPkgs.split(",")));
+            }
+        }
+        if (codePaths.isEmpty()) {
+            String envCodes = System.getenv("CAPY_CODE_PATHS");
+            if (envCodes != null && !envCodes.trim().isEmpty()) {
+                codePaths.addAll(Arrays.asList(envCodes.split("[,，;；]+")));
+            }
+        }
+
         return new AppConfig(
                 mode, pid, jdkHome, exportDir, mask, fullMode,
                 jstackFiles, port, gcInterval, diffCount, diffInterval,
-                AiConfig.resolve(aiUrl, aiKey, aiModel), otlpPort, otlpWebPort);
+                AiConfig.resolve(aiUrl, aiKey, aiModel), otlpPort, otlpWebPort,
+                otlpWebHost, otlpSampleRate, otlpMaxCaptureBytes, appPackages, codePaths, otlpAnalyzeDir, otlpAiEnabled);
     }
 
     private static String requireValue(String[] args, int idx, String flag) {
@@ -283,6 +383,14 @@ public final class Main {
         }
     }
 
+    private static double parseDoubleArg(String val, String flag) {
+        try {
+            return Double.parseDouble(val.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(flag + " 需要数值，实际为: " + val);
+        }
+    }
+
     private static void printHelp() {
         System.out.println("Capy v" + VERSION + " - 终端 AIOps 与 Shell AI Harness（零侵入 JVM 诊断）");
         System.out.println("用法:");
@@ -293,8 +401,15 @@ public final class Main {
         System.out.println("  --inspect-all            对本机全部 Java 应用执行一键 VM 巡检并逐一导出 HTML 报告");
         System.out.println("  --tune                   根据宿主机资源与已部署 VM 数量评估所有启动参数并导出调优 HTML 报告");
         System.out.println("  --otlp-receive           启动本机 OTLP/HTTP 接收服务，采集指标与 Trace");
+        System.out.println("  --otlp-analyze <目录>    对已有 OTLP 采集目录生成报告");
+        System.out.println("  --otlp-ai               将压测遥测和指定源码发送给配置的模型（与 --otlp-analyze 同用）");
         System.out.println("  --otlp-port <端口>       OTLP 接收端口（默认 4318，0 表示自动分配）");
         System.out.println("  --otlp-web-port <端口>   TUI 遥测 Web 查看端口（默认 8088，0 表示自动分配）");
+        System.out.println("  --otlp-web-host <地址>   TUI 遥测 Web 监听地址（默认 127.0.0.1，跨机访问需设置 CAPY_OTLP_WEB_TOKEN）");
+        System.out.println("  --otlp-sample-rate <比例> OTLP Trace 采样率（默认 0.1，范围 (0, 1]）");
+        System.out.println("  --otlp-max-mb <MiB>      OTLP Trace 压缩落盘上限 MiB，满后自动滚动淘汰旧数据（默认 256）");
+        System.out.println("  --app-pkg <包前缀>       逗号分隔的业务包前缀（可选，用于在报告线程栈中精确突出业务代码）");
+        System.out.println("  --code-path <路径>       逗号分隔的被测应用 JAR/目录路径（指定本次压测使用的构建产物）");
         System.out.println("  --out <目录>             HTML 报告或 OTLP 采集目录（默认 ./reports）");
         System.out.println("  --jdk-home <目录>        显式指定 JDK 根目录（PATH 未配置时额外兜底）");
         System.out.println("  --jstack-file <文件列表> 逗号分隔的离线 JStack 文件（供 view 只读降级模式导入分析）");

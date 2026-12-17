@@ -158,6 +158,80 @@ final class OtlpPoolDetails {
         html.append("</section>");
     }
 
+    /**
+     * 为大模型生成线程池与连接池压力摘要（按严重度优先排序）。
+     */
+    void appendAiContext(StringBuilder sb, Summary summary) {
+        if (summary == null || summary.totalCount == 0) {
+            return;
+        }
+        sb.append("## 池级监控摘要（线程池 ").append(summary.executorCount)
+                .append("，连接池 ").append(summary.connectionCount)
+                .append("，高压/等待 ").append(summary.pressureCount).append("）\n");
+        List<Pool> ordered = new ArrayList<Pool>(summary.pools);
+        ordered.sort(Comparator.comparingInt((Pool p) -> severityRank(p.severity())).reversed()
+                .thenComparing(p -> p.name == null ? "" : p.name));
+        int execShown = 0;
+        int connShown = 0;
+        for (Pool pool : ordered) {
+            if (pool.isExecutor()) {
+                if (execShown >= 12) {
+                    continue;
+                }
+                execShown++;
+                sb.append("- [线程池/").append(pool.severity().name()).append("] ")
+                        .append(pool.service.isEmpty() ? "" : pool.service + " · ")
+                        .append(pool.name)
+                        .append(" | 核心/当前/最大=").append(pool.value(Measure.CORE))
+                        .append("/").append(pool.value(Measure.SIZE))
+                        .append("/").append(pool.bound(Measure.MAX))
+                        .append(" | 活跃/空闲=").append(pool.value(Measure.ACTIVE))
+                        .append("/").append(pool.value(Measure.IDLE))
+                        .append(" | 队列/容量=").append(pool.value(Measure.QUEUE))
+                        .append("/").append(pool.bound(Measure.CAPACITY))
+                        .append(" | 队列峰值=").append(format(pool.peakQueue));
+                StringJoiner stateJoiner = new StringJoiner(", ");
+                for (int i = 0; i < DISPLAY_STATES.length; i++) {
+                    long c = pool.rawState(DISPLAY_STATES[i]);
+                    if (c > 0) {
+                        stateJoiner.add(DISPLAY_STATES[i].name() + "=" + c);
+                    }
+                }
+                if (stateJoiner.length() > 0) {
+                    sb.append(" | 线程状态=").append(stateJoiner);
+                }
+                sb.append('\n');
+            } else {
+                if (connShown >= 12) {
+                    continue;
+                }
+                connShown++;
+                sb.append("- [").append(PoolTelemetry.REDIS.equals(pool.type) ? "Redis连接池" : "数据库连接池")
+                        .append("/").append(pool.severity().name()).append("] ")
+                        .append(pool.service.isEmpty() ? "" : pool.service + " · ")
+                        .append(pool.name)
+                        .append(" | 总连接/上限=").append(pool.value(Measure.SIZE))
+                        .append("/").append(pool.bound(Measure.MAX))
+                        .append(" | 活跃/空闲=").append(pool.value(Measure.ACTIVE))
+                        .append("/").append(pool.value(Measure.IDLE))
+                        .append(" | 当前等待=").append(pool.value(Measure.WAITERS))
+                        .append(" | 等待峰值=").append(format(pool.peakWaiters))
+                        .append('\n');
+            }
+        }
+        sb.append('\n');
+    }
+
+    private static int severityRank(Severity severity) {
+        if (severity == Severity.CRITICAL) {
+            return 2;
+        }
+        if (severity == Severity.WARN) {
+            return 1;
+        }
+        return 0;
+    }
+
     private static void appendExecutors(StringBuilder html, Summary summary, boolean showTrends) {
         html.append("<div class=\"pool-group\"><h3 class=\"pool-group-title\">线程池</h3>");
         if (summary.executorCount == 0) {

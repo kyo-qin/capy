@@ -25,8 +25,8 @@ public final class AiDiagnosisModal {
     public static void render(RenderCanvas canvas, AppState state) {
         int w = canvas.getWidth();
         int h = canvas.getHeight();
-        int boxW = Math.min(w - 4, Math.max(76, (int) (w * 0.88)));
-        int boxH = Math.min(h - 2, Math.max(16, (int) (h * 0.88)));
+        int boxW = w - 2;
+        int boxH = h - 2;
         if (boxW < 36 || boxH < 10) {
             return;
         }
@@ -197,13 +197,13 @@ public final class AiDiagnosisModal {
             canvas.drawPaddedText(innerX, inputY, placeholder, Theme.FG_MUTED, Theme.BG_BASE, innerW, false);
         }
 
-        String footer = inputFocused
-                ? (isFreeChat
-                ? "Enter:发送  Ctrl+N:新会话  Ctrl+L:历史  Ctrl+U:清空  Tab:浏览  Ctrl+S:停止  Esc:关闭"
-                : "Enter:发送  Backspace:删字  Ctrl+U:清空  Tab:浏览  Ctrl+S:停止  Esc:关闭")
-                : (isFreeChat
-                ? "↑/↓:滚动  Tab/Enter:输入  n:新会话  h:历史  [/]:切会话  r:重试  s:停止  w:保存  Esc/q:关闭"
-                : "↑/↓/j/k:滚动  Tab/Enter:追问  f:跟随  s:停止  r:重诊  w:保存  Esc/q:关闭");
+        String footer = inputFocused ? "Enter 发送  Tab 浏览  Ctrl+P 菜单  Esc 返回"
+                : "↑/↓ 滚动  Tab 输入  u 任务  m 菜单  Esc 返回";
+        if (innerW >= 95) {
+            footer = inputFocused && isFreeChat ? footer + "  Ctrl+N 新会话  Ctrl+L 历史"
+                    : !inputFocused && isFreeChat ? footer + "  n 新会话  h 历史"
+                    : !inputFocused ? footer + "  w 保存" : footer;
+        }
         canvas.drawText(innerX, footerY, footer, Theme.FG_MUTED, Theme.BG_MODAL, innerW, false);
     }
 
@@ -216,11 +216,9 @@ public final class AiDiagnosisModal {
             int innerW) {
         boolean isHigh = pending.getRiskLevel() == ToolRiskLevel.HIGH;
         TextColor accent = isHigh ? Theme.FG_DANGER : Theme.FG_WARN;
-        String headerLabel = isHigh
-                ? "══ [高危运维指令待确认 - 需输入大写 YES 回车放行] "
-                : "══ [中危运维指令待确认 - 逐条人工审批] ";
+        String headerLabel = isHigh ? "高危运维指令待确认  " : "中危运维指令待确认  ";
         int remainDash = Math.max(2, innerW - DisplayWidthUtils.displayWidth(headerLabel));
-        canvas.drawText(innerX, startY, headerLabel + repeatChar('═', remainDash),
+        canvas.drawText(innerX, startY, headerLabel + repeatChar('-', remainDash),
                 accent, Theme.BG_MODAL, innerW, true);
 
         canvas.drawPaddedText(innerX, startY + 1,
@@ -236,17 +234,17 @@ public final class AiDiagnosisModal {
         if (isHigh) {
             String typed = tailToDisplayWidth(state.getAiApprovalInputBuffer(), Math.max(4, innerW - 36));
             canvas.drawPaddedText(innerX, startY + 4,
-                    "高危确认> " + typed + "█  (输入大写 YES 回车执行，Esc 拒绝)",
+                    "高危确认> " + typed + "_  输入大写 YES 回车执行，Esc 拒绝",
                     Theme.FG_PRIMARY, Theme.BG_SELECTED, innerW, true);
             canvas.drawText(innerX, startY + 5,
-                    "输入 YES+Enter:允许执行  Esc:拒绝并回传AI  ↑/↓/PgUp/PgDn:滚动回看上下文  Ctrl+U:清空  Ctrl+S:停止",
+                    "YES+Enter 允许  Esc 拒绝  ↑/↓ 滚动  Ctrl+U 清空",
                     Theme.FG_MUTED, Theme.BG_MODAL, innerW, false);
         } else {
             canvas.drawPaddedText(innerX, startY + 4,
                     "是否允许执行?  [y] 允许本次执行   [n / Esc] 拒绝并让 AI 改给替代方案",
                     accent, Theme.BG_BASE, innerW, true);
             canvas.drawText(innerX, startY + 5,
-                    "y:允许执行  n/Esc:拒绝  ↑/↓/PgUp/PgDn:滚动回看分析依据  s/Ctrl+S:停止整轮对话",
+                    "y 允许  n/Esc 拒绝  ↑/↓ 滚动  s 停止本轮",
                     Theme.FG_MUTED, Theme.BG_MODAL, innerW, false);
         }
     }

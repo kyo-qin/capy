@@ -75,21 +75,22 @@ Capy includes an OTLP receiver and works without an existing APM setup. Capy and
 
 Place the JARs in the same directory. When building from source, they are in `target/`. If Capy finds the extension, it adds `-Dotel.javaagent.extensions` to the generated JVM options.
 
-1. In the TUI, press uppercase `O` and then `Enter` to start the receiver. It listens on `127.0.0.1:4318` by default. Use `--otlp-port` when starting Capy to change the port.
-2. Press `Tab` to view the generated agent options or `w` to save them to `agent-args.txt` in the collection directory. Add them before `-jar` in the target application's JVM command and restart the application. You can use the [local demo target](#local-demo-target-agentapp) to try this workflow.
-3. Run the load test. The TUI shows the top 10 HTTP endpoints from the last 60 seconds ranked by P95, with sample counts, P50, and P99. Press `b` to toggle the web view. It defaults to `http://127.0.0.1:8088` and can be changed with `--otlp-web-port`. The web view refreshes in-memory endpoint, JVM, and pool metrics every two seconds. Capy generates an HTML snapshot every 15 seconds when new data arrives. Press `Esc` to return to the main TUI while collection continues.
-4. Press `r` for a report snapshot or `Enter` to stop collection and generate the final report. The default path is `reports/otlp-*/analysis.html`. Raw traces and metrics are stored as OTLP Protobuf in the same directory. If the web view is enabled, you can still view and download the final report after collection stops.
+1. In the TUI, press `o` and then `Enter` to start the receiver. It listens on `127.0.0.1:4318` by default (`--otlp-port`). Generated agent options default to 10% trace sampling (`--otlp-sample-rate`) and gzip compression; traces rotate automatically at the 256 MiB compressed limit (`--otlp-max-mb`) while metrics stay continuous.
+2. Press `v` to view the generated agent options or `w` to save them to `agent-args.txt` in the collection directory. Add them before `-jar` in the target application's JVM command and restart the application. You can use the [local demo target](#local-demo-target-agentapp) to try this workflow.
+3. Run the load test. The TUI shows the top 10 HTTP endpoints from the last 60 seconds ranked by P95, with sample counts, P50, and P99. Press `b` to toggle the web view. It listens on `127.0.0.1:8088` by default. To enable remote access, set `--otlp-web-host` and the `CAPY_OTLP_WEB_TOKEN` environment variable, then sign in using `capy` as the username and the token as the password. Use an SSH tunnel or an HTTPS reverse proxy across untrusted networks. The web view refreshes in-memory endpoint, JVM, and pool metrics every two seconds. Capy generates an HTML snapshot every 15 seconds when new data arrives. Press `Esc` to return to the main TUI while collection continues.
+4. Press `r` for a report snapshot or `Enter` to stop collection and generate the final report. The default path is `reports/otlp-*/analysis.html`. Raw traces and metrics are stored as gzip-compressed OTLP Protobuf (`.pb.gz`) in the same directory. If the web view is enabled, you can still view and download the final report after collection stops.
 
 ### What the Report Shows
 
 - **Endpoint latency and SQL.** Compare the typical (P50) and slowest requests for the same endpoint on a shared timeline. The waterfalls show recorded child calls, their duration, captured SQL, and time outside those calls. JDBC bind parameters appear as `?`.
-- **Request thread stacks.** With the extension enabled, waterfalls for synchronous JDK `HttpServer` requests can show stack samples taken outside recorded child calls.
+- **Request thread stacks.** With the extension enabled, waterfalls for synchronous HTTP server requests (Tomcat, Jetty, Servlet, or JDK `HttpServer`) can show stack samples taken outside recorded child calls, with adaptive thinning across long slow requests. Business frames are highlighted with hotspots surfaced and framework/proxy frames collapsed by default (toggleable to full stack, or narrowed via `--app-pkg` or pressing `p` in the telemetry modal).
 - **Pool monitoring.** With the extension enabled, see `ThreadPoolExecutor` thread counts, busy and idle states, and current and peak queue depth. Enable `registerMbeans` for HikariCP or Commons Pool2 JMX for Jedis. Connection pool metrics include the connection limit, active and idle connections, and current and peak waiter counts.
+- **AI load-test diagnosis (optional).** Once a model is configured, press `a` in the TUI, submit an analysis in the web view, or run `java -jar target/capy.jar --otlp-analyze <capture-directory> --otlp-ai` to send telemetry, including captured SQL and thread stacks, to the configured model. Use `c` in the TUI or `--code-path` to provide the deployed JAR or class directory and include decompiled hot methods. Stopping collection, exporting, and refreshing the report reuse the saved analysis in `analysis.html`.
 
 To run the receiver from the command line:
 
 ```bash
-java -jar target/capy.jar --otlp-receive --out ./reports
+java -jar target/capy.jar --otlp-receive --out ./reports --otlp-sample-rate 0.1 --otlp-max-mb 256
 ```
 
 ## Features
@@ -111,8 +112,8 @@ java -jar target/capy.jar --otlp-receive --out ./reports
 
 Built in pure Java 8 over standard `HttpURLConnection` with zero extra framework dependencies, supporting SSE streaming (including reasoning streams `reasoning_content`) and up to 6 rounds of OpenAI Function Calling ReAct orchestration:
 
-- **Target AI Diagnosis (`I`)**: Automatically collects all non-heap runtime data (process/OS health, risk check, JStack & pools, locks, hot threads, stack diff, GC, network, and VM tuning) for streaming diagnosis, and supports multi-turn follow-up questions with full context retained (follow-ups can also invoke local tools according to the active permission mode).
-- **Multi-Session Terminal AI Chat (`C`)**: Open a terminal chat modal anytime without locking a JVM—ideal for air-gapped or intranet terminals connected to internal OpenAI-compatible endpoints. Start new conversations (`Ctrl+N` / `n`), browse, switch, or delete in-memory history (`Ctrl+L` / `h`, `[`/`]`, or `d`), and export transcripts to Markdown (`w`).
+- **Target AI Diagnosis (`z`)**: Automatically collects all non-heap runtime data (process/OS health, risk check, JStack & pools, locks, hot threads, stack diff, GC, network, and VM tuning) for streaming diagnosis, and supports multi-turn follow-up questions with full context retained (follow-ups can also invoke local tools according to the active permission mode).
+- **Multi-Session Terminal AI Chat (`t`)**: Open a terminal chat modal anytime without locking a JVM—ideal for air-gapped or intranet terminals connected to internal OpenAI-compatible endpoints. Start new conversations (`Ctrl+N` / `n`), browse, switch, or delete in-memory history (`Ctrl+L` / `h`, `[`/`]`, or `d`), and export transcripts to Markdown (`w`).
 - **Default `Read + Approved Ops` Mode**: Out of the box, read-only tools execute automatically while medium/high-risk ops commands require explicit human confirmation—no manual mode switching needed.
 - **4 Auto-Executed Read-Only Tools**:
   - `list_java_processes`: Lists running local JVMs and resource usage.
@@ -146,14 +147,19 @@ When starting with `java -jar`, export the variables first or pass JVM propertie
 | `↑` / `↓` or `j` / `k` | Move cursor or scroll details |
 | `Tab` | Toggle list/detail focus (or input/browse mode inside AI modals) |
 | `Enter` | Lock/unlock target process in `[1]`/`[0]`; enter input mode in AI browse view |
-| `I` (uppercase) | Run streaming AI diagnosis (non-heap data) for the target JVM |
-| `O` (uppercase) | Open the telemetry collection window |
-| `C` (uppercase) | Open standalone multi-turn AI chat modal |
+| `z` | Run streaming AI diagnosis (non-heap data) for the target JVM |
+| `o` | Open the telemetry collection window |
+| `t` | Open standalone multi-turn AI chat modal |
+| `m` / `Ctrl+P` | Search commands in the current workspace |
+| `u` | View background tasks. Press `x` to cancel the selected task or `Enter` to open its AI session |
+| `Esc` | Go back while capture or generation continues. Decline the current action when approval is pending |
 | `n` / `Ctrl+N` | Start a new conversation inside AI chat (keeps history in memory) |
 | `h` / `Ctrl+L` or `[`/`]` | Open conversation history (`d` deletes) or cycle between chat sessions |
 | `y` / `n` / `YES+Enter` | Approve medium-risk (`y`), high-risk (`YES` + `Enter`), or deny (`n`/`Esc`) in approval dock |
 | `s` / `Ctrl+S` / `r` / `w` / `f` | In AI modal: stop stream/command / retry / export Markdown / toggle auto-follow |
 | `r` / `e` / `?` / `q` | Refresh / Export HTML / Help / Quit |
+
+The terminal requires at least 60 columns and 18 rows. Use `Tab` to switch between available list and detail panes on narrow screens. Set `NO_COLOR=1` for no color. Set `CAPY_TUI_COLOR` to `none`, `16`, `256`, or `truecolor` to override the detected color depth.
 
 ## Local Demo Target (agentApp)
 
@@ -170,7 +176,7 @@ JAVA_OPTS="-Dagent.deadlock=true -Dagent.port=18081" ./agentApp/start.sh
 ./agentApp/stop.sh
 ```
 
-To try load test telemetry, press `O` and `Enter` in Capy to start the receiver, then run the following in another terminal:
+To try load test telemetry, press `o` and `Enter` in Capy to start the receiver, then run the following in another terminal:
 
 ```bash
 ./agentApp/start.sh --with-agent --http-load
@@ -189,13 +195,13 @@ Lists local JVMs with real-time `CPU%`, average CPU, `RSS`, threads, GC/heap con
 
 ![Process Discovery & Resource Health](./docs/screenshots/process-discovery.jpg)
 
-### Streaming AI Diagnostics (`I`)
+### Streaming AI Diagnostics (`z`)
 
 Collects non-heap runtime snapshots across process, threads, locks, GC, network, and VM tuning to produce prioritized (`P0`/`P1`/`P2`) recommendations and follow-up guidance.
 
 ![Streaming AI Diagnostics](./docs/screenshots/ai-diagnosis.jpg)
 
-### Multi-Turn AI Chat & Tool Harness (`C`)
+### Multi-Turn AI Chat & Tool Harness (`t`)
 
 Terminal-native multi-turn chat with in-memory sessions and history switching that invokes allowlisted tools (such as `list_java_processes`) on demand to verify live host and JVM state.
 

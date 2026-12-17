@@ -17,6 +17,18 @@
     .monitor-nav button[aria-pressed="true"] { color: #fff; border-bottom-color: #79d4c6 }
     .monitor-nav button:focus-visible, .monitor-nav a:focus-visible { outline: 2px solid #79d4c6; outline-offset: 3px }
     .monitor-nav a { margin-left: auto }
+    .ai-trigger-btn { background: #0f766e !important; color: #fff !important; border: 1px solid #4fb4a9 !important;
+      border-radius: .35rem; padding: .32rem .85rem !important; font-size: .88rem; font-weight: 600 }
+    .ai-trigger-btn:hover:not(:disabled) { background: #149186 !important }
+    .ai-trigger-btn:disabled { opacity: .6; cursor: wait }
+    .ai-cancel-btn { background: #b91c1c !important; color: #fff !important; border: 1px solid #f87171 !important;
+      border-radius: .35rem; padding: .32rem .8rem !important; font-size: .88rem; font-weight: 600 }
+    .ai-cancel-btn:hover { background: #dc2626 !important }
+    .ai-status-bar { margin: 0 0 .9rem; padding: .5rem .85rem; border-radius: .35rem; font-size: .88rem;
+      background: #ebf7f5; color: #0f766e; border: 1px solid rgba(15,118,110,.22) }
+    .ai-status-bar.is-running { background: #fffbeb; color: #9a5b00; border-color: rgba(154,91,0,.28) }
+    .ai-status-bar.is-error { background: #fef2f2; color: #b91c1c; border-color: rgba(185,28,28,.25) }
+    .ai-status-bar.is-unconfigured { background: #eff4f7; color: #52677c; border-color: #d9e2ec }
     .monitor-panel { max-width: 76rem; margin: auto; padding: 1.25rem clamp(1rem, 4vw, 3rem) 3rem }
     .monitor-panel .report-section { margin-top: 1.75rem }
     .capture-readings { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 0;
@@ -44,12 +56,15 @@
       <nav class="monitor-nav" aria-label="遥测视图">
         <button type="button" id="show-live" aria-pressed="true">实时指标</button>
         <button type="button" id="show-report" aria-pressed="false">分析报告</button>
+        <button type="button" id="run-ai" class="ai-trigger-btn" title="将遥测和指定源码发送给配置的模型">提交 AI 分析</button>
+        <button type="button" id="cancel-ai" class="ai-cancel-btn" hidden>取消分析</button>
         <a id="download-report" href="/report" download="analysis.html" hidden>下载报告</a>
       </nav>
     </div>
   </header>
   <main class="monitor-panel">
     <p id="connection-error" class="capture-error" role="status" hidden>连接中断，正在重试。</p>
+    <p id="ai-status-bar" class="ai-status-bar" role="status" hidden></p>
     <div id="live"><p class="empty-state">正在读取采集状态。</p></div>
     <section id="report" aria-label="分析报告" hidden>
       <p id="report-empty" class="empty-state">等待生成报告快照。</p>
@@ -65,8 +80,48 @@
     const download = document.querySelector('#download-report');
     const showLive = document.querySelector('#show-live');
     const showReport = document.querySelector('#show-report');
+    const runAiBtn = document.querySelector('#run-ai');
+    const cancelAiBtn = document.querySelector('#cancel-ai');
+    const aiBar = document.querySelector('#ai-status-bar');
     let version = '';
     let loaded = '';
+
+    function syncAiBar(state, message) {
+      const running = state === 'running';
+      runAiBtn.disabled = running;
+      runAiBtn.textContent = running ? 'AI 分析中…' : '提交 AI 分析';
+      cancelAiBtn.hidden = !running;
+      if (!message) {
+        aiBar.hidden = true;
+        return;
+      }
+      aiBar.hidden = false;
+      aiBar.textContent = message;
+      aiBar.className = 'ai-status-bar' + (state ? ' is-' + state : '');
+    }
+
+    runAiBtn.addEventListener('click', async () => {
+      runAiBtn.disabled = true;
+      runAiBtn.textContent = 'AI 分析中…';
+      try {
+        const resp = await fetch('/analyze', {method: 'POST', cache: 'no-store'});
+        const text = await resp.text();
+        syncAiBar(resp.ok ? 'idle' : 'error', text);
+      } catch (_) {
+        syncAiBar('error', '触发 AI 分析请求失败，请检查与 Capy 的连接。');
+      }
+    });
+
+    cancelAiBtn.addEventListener('click', async () => {
+      cancelAiBtn.hidden = true;
+      try {
+        const resp = await fetch('/analyze/cancel', {method: 'POST', cache: 'no-store'});
+        const text = await resp.text();
+        syncAiBar(resp.ok ? 'running' : 'error', text);
+      } catch (_) {
+        syncAiBar('error', '发送取消请求失败，请检查与 Capy 的连接。');
+      }
+    });
 
     function updateReport() {
       download.hidden = !version;
@@ -110,7 +165,9 @@
           live.dataset.fragment = fragment;
         }
         error.hidden = true;
-        version = live.querySelector('#live-state').dataset.reportVersion || '';
+        const liveState = live.querySelector('#live-state');
+        version = liveState.dataset.reportVersion || '';
+        syncAiBar(liveState.dataset.aiState || '', liveState.dataset.aiMessage || '');
         updateReport();
       } catch (_) {
         error.hidden = false;

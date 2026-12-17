@@ -87,6 +87,30 @@ public final class OtlpLiveMetrics {
         return cachedHtml;
     }
 
+    /**
+     * 为大模型生成 JVM 运行态摘要（进程 CPU、线程数、堆内存已用）。
+     */
+    synchronized void appendJvmAiContext(StringBuilder sb) {
+        if (processes.isEmpty()) {
+            return;
+        }
+        sb.append("## JVM 运行态指标摘要\n");
+        for (JvmSample process : processes) {
+            sb.append("- ").append(process.service.isEmpty() ? "(未命名服务)" : process.service);
+            if (!process.instance.isEmpty()) {
+                sb.append(" [").append(process.instance).append("]");
+            }
+            sb.append(" | 进程CPU=").append(process.cpu.time == 0 ? "—"
+                    : String.format(Locale.ROOT, "%.1f%%", process.cpu.value * 100.0));
+            sb.append(" | 线程数=").append(process.threads.time == 0 ? "—"
+                    : Long.toString((long) process.threads.value));
+            sb.append(" | 堆内存已用=").append(process.heap.time == 0 ? "—"
+                    : String.format(Locale.ROOT, "%.1f MiB", process.heap.value / (1024 * 1024)));
+            sb.append('\n');
+        }
+        sb.append('\n');
+    }
+
     private static String instance(List<KeyValue> attributes) {
         String id = OtlpSpanLatencies.attribute(attributes, "service.instance.id");
         if (!id.isEmpty()) {

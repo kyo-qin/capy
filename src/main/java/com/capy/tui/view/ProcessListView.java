@@ -25,12 +25,12 @@ public final class ProcessListView {
     }
 
     public static void render(RenderCanvas canvas, AppState state, int x, int y, int w, int h) {
-        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(x, y, w, h);
+        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(canvas, x, y, w, h, state.isDetailFocus());
         List<JavaProcessInfo> list = ViewUtils.filterAndSortProcesses(state);
 
         String leftTitle = "Java 应用列表 (" + list.size() + ") [排序:" + state.getProcessSortMode().getLabel() + "]"
                 + (state.getProcessFilter().isEmpty() ? "" : " [过滤:" + state.getProcessFilter() + "]");
-        canvas.drawBox(layout.leftX, layout.leftY, layout.leftW, layout.leftH, leftTitle, !state.isDetailFocus());
+        canvas.drawPanel(layout.leftX, layout.leftY, layout.leftW, layout.leftH, leftTitle, !state.isDetailFocus());
 
         int innerX = layout.leftX + 1;
         int innerW = layout.leftW - 2;
@@ -51,7 +51,7 @@ public final class ProcessListView {
                 JavaProcessInfo p = list.get(idx);
                 boolean selected = (idx == cursor);
                 boolean locked = state.isTargetLocked(p.getPid());
-                String mark = locked ? "★" : (selected ? ">" : " ");
+                String mark = (selected && !state.isDetailFocus() ? ">" : " ") + (locked ? "*" : " ");
                 String rowText = formatRow(
                         mark + p.getPid(),
                         p.getOwnerUser().isEmpty() ? "-" : p.getOwnerUser(),
@@ -62,33 +62,27 @@ public final class ProcessListView {
                         p.getThreadCount() >= 0 ? String.valueOf(p.getThreadCount()) : "-",
                         p.getElapsedTime(),
                         innerW);
-                TextColor bg = selected ? Theme.BG_SELECTED : Theme.BG_BASE;
-                TextColor fg = locked ? Theme.FG_SUCCESS : (selected ? Theme.FG_PRIMARY : Theme.FG_NORMAL);
-                canvas.drawPaddedText(innerX, rowY + i, rowText, fg, bg, innerW, selected || locked);
+                boolean active = selected && !state.isDetailFocus();
+                TextColor bg = active ? Theme.BG_SELECTED : Theme.BG_BASE;
+                canvas.drawPaddedText(innerX, rowY + i, rowText, Theme.FG_NORMAL, bg, innerW, active);
             }
+            canvas.drawText(innerX, layout.leftY + layout.leftH - 2, (cursor + 1) + "/" + list.size(),
+                    Theme.FG_MUTED, Theme.BG_BASE, innerW, false);
         }
         JavaProcessInfo focused = list.isEmpty()
                 ? state.getSelectedProcess()
                 : list.get(Math.min(state.getProcessCursor(), list.size() - 1));
-        boolean focusedLocked = focused != null && state.isTargetLocked(focused.getPid());
-        String footerHint = focusedLocked
-                ? "Enter:取消锁定  2-9/→:诊断视图  I:AI诊断  s:切排序  /:过滤  r:刷新"
-                : "Enter:锁定目标  I:AI诊断  s:切排序  /:过滤  r:刷新";
-        canvas.drawText(innerX, layout.leftY + layout.leftH - 2,
-                footerHint,
-                Theme.FG_MUTED, Theme.BG_BASE, innerW, false);
-
         // 右侧/下方：当前选中进程的深度资源与系统/容器体检详情
         String rightTitle = focused == null
                 ? "进程资源详情"
-                : ("深度资源与体检 - PID " + focused.getPid() + (focusedLocked ? " [★已锁定]" : ""));
-        canvas.drawBox(layout.rightX, layout.rightY, layout.rightW, layout.rightH, rightTitle, state.isDetailFocus());
+                : ("进程资源详情 - PID " + focused.getPid());
+        canvas.drawPanel(layout.rightX, layout.rightY, layout.rightW, layout.rightH, rightTitle, state.isDetailFocus());
         if (focused == null) {
             return;
         }
 
         List<String> lines = buildDetailLines(focused, state);
-        canvas.drawWrappedLines(
+        int limit = canvas.drawWrappedLines(
                 layout.rightX + 2,
                 layout.rightY + 1,
                 layout.rightW - 4,
@@ -96,6 +90,9 @@ public final class ProcessListView {
                 lines,
                 state.getProcessDetailScroll(),
                 Theme.FG_NORMAL);
+        if (state.isDetailFocus() && state.getProcessDetailScroll() > limit) {
+            state.setProcessDetailScroll(limit);
+        }
     }
 
     private static List<String> buildDetailLines(JavaProcessInfo p, AppState state) {
@@ -103,9 +100,9 @@ public final class ProcessListView {
         boolean ro = OsDetector.isReadOnlyFor(p.getOwnerUser());
         lines.add("应用名称: " + p.getAppName() + " | 属主: " + (p.getOwnerUser().isEmpty() ? "-" : p.getOwnerUser())
                 + (ro ? " [view只读降级]" : ""));
-        lines.add("CPU/内存: 实时CPU=" + FormatUtils.formatPercent(p.getCpuPercent())
-                + " | 均CPU=" + FormatUtils.formatPercent(p.getAvgCpuPercent())
-                + " | RSS=" + FormatUtils.formatKb(p.getRssKb()));
+        lines.add("CPU  实时 " + FormatUtils.formatPercent(p.getCpuPercent())
+                + " / 均值 " + FormatUtils.formatPercent(p.getAvgCpuPercent()));
+        lines.add("RSS  " + FormatUtils.formatKb(p.getRssKb()));
         lines.add("主类/JAR: " + p.getMainClass());
         lines.add("Java路径: " + (p.getExecutablePath().isEmpty() ? "-" : p.getExecutablePath()));
         lines.add("堆与GC  : " + p.getHeapSummary() + " | " + p.getGcCollector()
@@ -155,6 +152,12 @@ public final class ProcessListView {
     private static String formatRow(
             String pid, String owner, String app, String cpu, String avgCpu,
             String rss, String th, String etime, int width) {
+        if (width < 57) {
+            return DisplayWidthUtils.padRightToWidth(pid, 8) + " "
+                    + DisplayWidthUtils.padRightToWidth(app, Math.max(8, width - 26)) + " "
+                    + DisplayWidthUtils.padLeftToWidth(cpu, 6) + " "
+                    + DisplayWidthUtils.padLeftToWidth(rss, 9);
+        }
         // 含属主列总固定宽度：8+1+7+1 + appW + 1+6+1+6+1+9+1+5+1+9 = 57 + appW
         // 较窄时自动省略属主列：8+1 + appW + 1+6+1+6+1+9+1+5+1+9 = 49 + appW
         boolean showOwner = width >= 68;

@@ -5,6 +5,7 @@ import com.capy.model.ThreadDumpSnapshot;
 import com.capy.model.ThreadInfo;
 import com.capy.tui.AppState;
 import com.capy.tui.RenderCanvas;
+import com.capy.tui.Theme;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -36,16 +37,18 @@ public final class ViewUtils {
     private ViewUtils() {
     }
 
-    public static SplitLayout computeSplit(int x, int y, int w, int h) {
-        if (w >= 120) {
-            int lw = (int) Math.round(w * 0.54);
-            int rw = w - lw;
-            return new SplitLayout(x, y, lw, h, x + lw, y, rw, h);
-        } else {
-            int lh = Math.max(8, (int) Math.round(h * 0.52));
-            int rh = Math.max(5, h - lh);
-            return new SplitLayout(x, y, w, lh, x, y + lh, w, rh);
+    public static SplitLayout computeSplit(RenderCanvas canvas, int x, int y, int w, int h, boolean detailFocus) {
+        if (w >= 120 && canvas.getHeight() >= 24) {
+            int leftWidth = w * 54 / 100;
+            for (int row = y; row < y + h; row++) {
+                canvas.drawText(x + leftWidth, row, "|", Theme.FG_BORDER, Theme.BG_BASE, 1, false);
+            }
+            return new SplitLayout(x, y, leftWidth, h, x + leftWidth + 1, y, w - leftWidth - 1, h);
         }
+        int hiddenX = canvas.getWidth();
+        return detailFocus
+                ? new SplitLayout(hiddenX, y, w, h, x, y, w, h)
+                : new SplitLayout(x, y, w, h, hiddenX, y, w, h);
     }
 
     public static List<JavaProcessInfo> filterAndSortProcesses(AppState state) {
@@ -127,8 +130,13 @@ public final class ViewUtils {
         return Math.max(0, start);
     }
 
+    public static int clampCursor(int cursor, int delta, int count) {
+        int limit = Math.max(0, count - 1);
+        return (int) Math.max(0, Math.min(limit, (long) Math.min(cursor, limit) + delta));
+    }
+
     public static void drawEmptyHint(RenderCanvas canvas, int x, int y, int w, int h, String title, String msg) {
-        canvas.drawBox(x, y, w, h, title, true);
+        canvas.drawPanel(x, y, w, h, title, true);
         if (h > 4 && w > 6) {
             canvas.drawText(x + 2, y + 2, msg, com.capy.tui.Theme.FG_WARN, com.capy.tui.Theme.BG_BASE, w - 4, false);
         }

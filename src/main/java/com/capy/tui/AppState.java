@@ -19,6 +19,8 @@ import com.capy.model.ThreadDumpSnapshot;
 import com.capy.model.ThreadInfo;
 import com.capy.otlp.OtlpReceiver;
 import com.capy.parser.GcAnalyzer;
+import com.capy.tui.view.ViewUtils;
+import com.capy.tui.view.NetworkView;
 import com.capy.util.OsDetector;
 
 import java.nio.file.Path;
@@ -60,11 +62,15 @@ public class AppState {
     public enum ModalType {
         NONE,
         HELP,
+        COMMANDS,
+        TASKS,
         EXPORT,
         OTLP_CAPTURE,
         INPUT_FILTER,
         INPUT_OFFLINE_JSTACK,
         INPUT_PORT,
+        INPUT_APP_PACKAGES,
+        INPUT_CODE_PATHS,
         AI_DIAGNOSIS,
         AI_CHAT
     }
@@ -73,19 +79,27 @@ public class AppState {
 
     // 当前导航与焦点
     private volatile int activeTab = 0;
-    private volatile boolean detailFocus = false;
+    private final boolean[] detailFocus = new boolean[TAB_TITLES.length];
     private volatile ModalType activeModal = ModalType.NONE;
+    private int modalScroll;
+    private int modalScrollLimit;
+    private final TuiTasks tasks = new TuiTasks();
+    private ModalType utilityParent = ModalType.NONE;
+    private int utilityParentScroll;
+    private int commandCursor;
+    private TuiTasks.Task selectedTask;
     private volatile String inputBuffer = "";
-    private volatile String statusBanner = "就绪";
     private volatile String toastMessage = "";
     private volatile long toastExpireMs = 0L;
-    private volatile boolean busyLoading = false;
-    private volatile String busyLabel = "";
     private volatile OtlpReceiver otlpReceiver;
-    private List<String> otlpAgentArguments = Collections.emptyList();
-    private boolean otlpArgumentsVisible;
+    private volatile List<String> otlpAgentArguments = Collections.emptyList();
+    private volatile boolean otlpArgumentsVisible;
     private volatile Path otlpReport;
     private volatile String otlpWebUrl = "";
+    private volatile List<String> otlpAppPackages = Collections.emptyList();
+    private volatile List<String> otlpCodePaths = Collections.emptyList();
+    private volatile boolean otlpAiRunning = false;
+    private volatile String otlpAiStatus = "";
 
     // 导出弹窗选项
     private volatile boolean exportFullMode = false;
@@ -98,6 +112,7 @@ public class AppState {
     private volatile SortMode processSortMode = SortMode.CPU;
     private volatile String processFilter = "";
     private volatile JavaProcessInfo selectedProcess = null;
+    private volatile long targetRevision;
     private volatile ProcessDeepResource selectedDeepResource = null;
     private volatile int deepLoadedPid = -1;
 
@@ -176,6 +191,8 @@ public class AppState {
         this.config = config == null ? AppConfig.defaults() : config;
         this.exportMaskSensitive = this.config.isMaskSensitiveArgs();
         this.manualPort = this.config.getManualPort();
+        this.otlpAppPackages = this.config.getAppPackages();
+        this.otlpCodePaths = this.config.getCodePaths();
     }
 
     public synchronized void lockTargetProcess(JavaProcessInfo proc) {
@@ -185,6 +202,7 @@ public class AppState {
         boolean changed = (selectedProcess == null || selectedProcess.getPid() != proc.getPid());
         this.selectedProcess = proc;
         if (changed) {
+            targetRevision++;
             this.gcRecording = false;
             if (this.selectedDeepResource == null || this.selectedDeepResource.getPid() != proc.getPid()) {
                 this.selectedDeepResource = null;
@@ -198,6 +216,7 @@ public class AppState {
      * 解除当前已锁定的目标进程并清空其关联诊断缓存。
      */
     public synchronized void unlockTargetProcess() {
+        targetRevision++;
         this.selectedProcess = null;
         this.gcRecording = false;
         resetTargetDiagnosticCaches();
@@ -206,6 +225,18 @@ public class AppState {
     public boolean isTargetLocked(int pid) {
         JavaProcessInfo proc = this.selectedProcess;
         return proc != null && proc.getPid() == pid;
+    }
+
+    public long getTargetRevision() {
+        return targetRevision;
+    }
+
+    public synchronized boolean applyToTarget(long revision, Runnable action) {
+        if (targetRevision != revision) {
+            return false;
+        }
+        action.run();
+        return true;
     }
 
     private void resetTargetDiagnosticCaches() {
@@ -317,17 +348,37 @@ public class AppState {
         return activeTab;
     }
 
-    public void setActiveTab(int activeTab) {
+    public synchronized void setActiveTab(int activeTab) {
         this.activeTab = Math.max(0, Math.min(TAB_TITLES.length - 1, activeTab));
-        this.detailFocus = false;
     }
 
-    public boolean isDetailFocus() {
-        return detailFocus;
+    public synchronized boolean supportsDetailFocus() {
+        switch (activeTab) {
+            case 0:
+                return selectedProcess != null || !processList.isEmpty();
+            case 1:
+                return riskResult != null;
+            case 2:
+                return threadDump != null && !jstackPoolSubView;
+            case 3:
+                return hotThreadReport != null;
+            case 4:
+                return lockAnalysis != null;
+            case 5:
+                return stackDiffResult != null && !diffHotMethodSubView;
+            case 9:
+                return hostTuningReport != null;
+            default:
+                return false;
+        }
     }
 
-    public void setDetailFocus(boolean detailFocus) {
-        this.detailFocus = detailFocus;
+    public synchronized boolean isDetailFocus() {
+        return detailFocus[activeTab] && supportsDetailFocus();
+    }
+
+    public synchronized void setDetailFocus(boolean focused) {
+        detailFocus[activeTab] = focused && supportsDetailFocus();
     }
 
     public ModalType getActiveModal() {
@@ -346,6 +397,7 @@ public class AppState {
         otlpAgentArguments = agentArguments;
         otlpArgumentsVisible = false;
         otlpReport = null;
+        otlpAiStatus = "";
         otlpReceiver = receiver;
     }
 
@@ -373,8 +425,136 @@ public class AppState {
         otlpWebUrl = url;
     }
 
+    public List<String> getOtlpAppPackages() {
+        return otlpAppPackages;
+    }
+
+    public void setOtlpAppPackagesFromInput(String rawInput) {
+        if (rawInput == null || rawInput.trim().isEmpty()) {
+            otlpAppPackages = Collections.emptyList();
+            return;
+        }
+        String[] tokens = rawInput.trim().split("[,，;；\\s]+");
+        List<String> cleaned = new ArrayList<String>(tokens.length);
+        for (String token : tokens) {
+            String pkg = token.trim();
+            while (pkg.endsWith(".")) {
+                pkg = pkg.substring(0, pkg.length() - 1).trim();
+            }
+            if (!pkg.isEmpty() && !cleaned.contains(pkg)) {
+                cleaned.add(pkg);
+            }
+        }
+        otlpAppPackages = cleaned.isEmpty()
+                ? Collections.<String>emptyList()
+                : Collections.unmodifiableList(cleaned);
+    }
+
+    public String formatOtlpAppPackages() {
+        return otlpAppPackages.isEmpty() ? "" : String.join(",", otlpAppPackages);
+    }
+
+    public List<String> getOtlpCodePaths() {
+        return otlpCodePaths;
+    }
+
+    public void setOtlpCodePathsFromInput(String rawInput) {
+        if (rawInput == null || rawInput.trim().isEmpty()) {
+            otlpCodePaths = Collections.emptyList();
+            return;
+        }
+        String[] tokens = rawInput.trim().split("[,，;；]+");
+        List<String> cleaned = new ArrayList<String>(tokens.length);
+        for (String token : tokens) {
+            String path = token.trim();
+            if (!path.isEmpty() && !cleaned.contains(path)) {
+                cleaned.add(path);
+            }
+        }
+        otlpCodePaths = cleaned.isEmpty()
+                ? Collections.<String>emptyList()
+                : Collections.unmodifiableList(cleaned);
+    }
+
+    public String formatOtlpCodePaths() {
+        return otlpCodePaths.isEmpty() ? "" : String.join(",", otlpCodePaths);
+    }
+
+    public boolean isOtlpAiRunning() {
+        return otlpAiRunning;
+    }
+
+    public void setOtlpAiRunning(boolean running) {
+        this.otlpAiRunning = running;
+    }
+
+    public String getOtlpAiStatus() {
+        return otlpAiStatus;
+    }
+
+    public void setOtlpAiStatus(String status) {
+        this.otlpAiStatus = status == null ? "" : status;
+    }
+
     public void setActiveModal(ModalType activeModal) {
         this.activeModal = activeModal;
+        modalScroll = 0;
+        modalScrollLimit = 0;
+    }
+
+    public int getModalScroll() {
+        return modalScroll;
+    }
+
+    public void setModalScrollLimit(int limit) {
+        modalScrollLimit = limit;
+        scrollModal(0);
+    }
+
+    public void scrollModal(int delta) {
+        modalScroll = Math.max(0, (int) Math.min(modalScrollLimit, (long) modalScroll + delta));
+    }
+
+    public TuiTasks getTasks() {
+        return tasks;
+    }
+
+    public ModalType getUtilityParent() {
+        return utilityParent;
+    }
+
+    public void openUtility(ModalType modal) {
+        utilityParent = activeModal;
+        utilityParentScroll = modalScroll;
+        commandCursor = 0;
+        if (modal == ModalType.COMMANDS) {
+            inputBuffer = "";
+        } else if (modal == ModalType.TASKS) {
+            selectedTask = tasks.primary();
+        }
+        setActiveModal(modal);
+    }
+
+    public void closeUtility() {
+        setActiveModal(utilityParent);
+        modalScroll = utilityParentScroll;
+        utilityParent = ModalType.NONE;
+    }
+
+    public int getCommandCursor() {
+        return commandCursor;
+    }
+
+    public void setCommandCursor(int cursor) {
+        commandCursor = cursor;
+    }
+
+    public TuiTasks.Task getSelectedTask() {
+        return selectedTask;
+    }
+
+    public void setSelectedTask(TuiTasks.Task task) {
+        selectedTask = task;
     }
 
     public String getInputBuffer() {
@@ -383,27 +563,6 @@ public class AppState {
 
     public void setInputBuffer(String inputBuffer) {
         this.inputBuffer = inputBuffer == null ? "" : inputBuffer;
-    }
-
-    public String getStatusBanner() {
-        return statusBanner;
-    }
-
-    public void setStatusBanner(String statusBanner) {
-        this.statusBanner = statusBanner == null ? "" : statusBanner;
-    }
-
-    public boolean isBusyLoading() {
-        return busyLoading;
-    }
-
-    public void setBusyLoading(boolean busyLoading, String busyLabel) {
-        this.busyLoading = busyLoading;
-        this.busyLabel = busyLabel == null ? "" : busyLabel;
-    }
-
-    public String getBusyLabel() {
-        return busyLabel;
     }
 
     public boolean isExportFullMode() {
@@ -426,16 +585,37 @@ public class AppState {
         return processList;
     }
 
-    public void setProcessList(List<JavaProcessInfo> processList) {
+    public synchronized void setProcessList(List<JavaProcessInfo> processList) {
+        JavaProcessInfo focused = getFocusedProcess();
         this.processList = processList == null ? Collections.<JavaProcessInfo>emptyList() : processList;
+        restoreProcessCursor(focused);
     }
 
     public int getProcessCursor() {
         return processCursor;
     }
 
-    public void setProcessCursor(int processCursor) {
+    public synchronized void setProcessCursor(int processCursor) {
         this.processCursor = Math.max(0, processCursor);
+    }
+
+    public synchronized JavaProcessInfo getFocusedProcess() {
+        List<JavaProcessInfo> list = ViewUtils.filterAndSortProcesses(this);
+        return list.isEmpty() ? null : list.get(Math.min(processCursor, list.size() - 1));
+    }
+
+    public synchronized void restoreProcessCursor(JavaProcessInfo previous) {
+        List<JavaProcessInfo> list = ViewUtils.filterAndSortProcesses(this);
+        if (previous != null) {
+            for (int i = 0; i < list.size(); i++) {
+                if (list.get(i).getPid() == previous.getPid()) {
+                    processCursor = i;
+                    return;
+                }
+            }
+        }
+        processCursor = Math.max(0, Math.min(processCursor, list.size() - 1));
+        processDetailScroll = 0;
     }
 
     public int getProcessDetailScroll() {
@@ -450,16 +630,20 @@ public class AppState {
         return processSortMode;
     }
 
-    public void setProcessSortMode(SortMode processSortMode) {
+    public synchronized void setProcessSortMode(SortMode processSortMode) {
+        JavaProcessInfo focused = getFocusedProcess();
         this.processSortMode = processSortMode;
+        restoreProcessCursor(focused);
     }
 
     public String getProcessFilter() {
         return processFilter;
     }
 
-    public void setProcessFilter(String processFilter) {
+    public synchronized void setProcessFilter(String processFilter) {
+        JavaProcessInfo focused = getFocusedProcess();
         this.processFilter = processFilter == null ? "" : processFilter;
+        restoreProcessCursor(focused == null ? selectedProcess : focused);
     }
 
     public JavaProcessInfo getSelectedProcess() {
@@ -509,8 +693,25 @@ public class AppState {
         return threadDump;
     }
 
-    public void setThreadDump(ThreadDumpSnapshot threadDump) {
+    public synchronized void setThreadDump(ThreadDumpSnapshot threadDump) {
+        List<ThreadInfo> old = jstackPoolSubView ? Collections.emptyList() : ViewUtils.filterThreads(this);
+        ThreadInfo selected = old.isEmpty() ? null : old.get(Math.min(jstackCursor, old.size() - 1));
         this.threadDump = threadDump;
+        if (jstackPoolSubView) {
+            jstackCursor = threadDump == null ? 0 : Math.max(0, Math.min(jstackCursor, threadDump.getThreadPools().size() - 1));
+            return;
+        }
+        List<ThreadInfo> next = ViewUtils.filterThreads(this);
+        if (selected != null) {
+            for (int i = 0; i < next.size(); i++) {
+                if (selected.getNidHex().equals(next.get(i).getNidHex()) && selected.getName().equals(next.get(i).getName())) {
+                    jstackCursor = i;
+                    return;
+                }
+            }
+        }
+        jstackCursor = Math.max(0, Math.min(jstackCursor, next.size() - 1));
+        jstackDetailScroll = 0;
     }
 
     public boolean isJstackPoolSubView() {
@@ -669,8 +870,10 @@ public class AppState {
         return networkResult;
     }
 
-    public void setNetworkResult(NetworkAnalysisResult networkResult) {
+    public synchronized void setNetworkResult(NetworkAnalysisResult networkResult) {
+        String previous = selectedNetworkRow();
         this.networkResult = networkResult;
+        restoreNetworkRow(previous);
     }
 
     public int getNetworkSubView() {
@@ -686,8 +889,21 @@ public class AppState {
         return networkFilter;
     }
 
-    public void setNetworkFilter(String networkFilter) {
+    public synchronized void setNetworkFilter(String networkFilter) {
+        String previous = selectedNetworkRow();
         this.networkFilter = networkFilter == null ? "" : networkFilter;
+        restoreNetworkRow(previous);
+    }
+
+    private String selectedNetworkRow() {
+        List<String> keys = NetworkView.visibleRowKeys(this);
+        return keys.isEmpty() ? null : keys.get(Math.min(networkCursor, keys.size() - 1));
+    }
+
+    private void restoreNetworkRow(String previous) {
+        List<String> keys = NetworkView.visibleRowKeys(this);
+        int index = previous == null ? -1 : keys.indexOf(previous);
+        networkCursor = index >= 0 ? index : ViewUtils.clampCursor(networkCursor, 0, keys.size());
     }
 
     public Integer getManualPort() {

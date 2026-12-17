@@ -7,10 +7,14 @@ import io.opentelemetry.proto.trace.v1.ScopeSpans;
 import io.opentelemetry.proto.trace.v1.Span;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
 
 public final class OtlpSpanLatencies {
 
@@ -42,6 +46,123 @@ public final class OtlpSpanLatencies {
             p50 = percentile(samples, first, count, 0.50);
             p95 = percentile(samples, first, count, 0.95);
             p99 = percentile(samples, first, count, 0.99);
+        }
+
+        private Row(String name, int count, long p50, long p95, long p99) {
+            this.name = name;
+            this.count = count;
+            this.p50 = p50;
+            this.p95 = p95;
+            this.p99 = p99;
+        }
+    }
+
+    /**
+     * 流式蓄水池延迟聚合器：支持海量批次按路由/操作统计分位耗时而不全量驻留内存。
+     */
+    public static final class Aggregator {
+
+        private static final int MAX_KEYS = 2000;
+        private static final int PER_KEY_RESERVOIR = 4096;
+        private final Map<String, Bucket> buckets = new HashMap<String, Bucket>();
+        private final Random random = new Random(0xC497L);
+        private long totalCount;
+        private boolean sampled;
+
+        public void add(ExportTraceServiceRequest batch, boolean routes) {
+            for (ResourceSpans resource : batch.getResourceSpansList()) {
+                String service = attribute(resource.getResource().getAttributesList(), "service.name");
+                for (ScopeSpans scope : resource.getScopeSpansList()) {
+                    for (Span span : scope.getSpansList()) {
+                        if (span.getStartTimeUnixNano() <= 0 || span.getEndTimeUnixNano() < span.getStartTimeUnixNano()) {
+                            continue;
+                        }
+                        String route = routeName(span);
+                        String name = routes ? route : operationName(span, route);
+                        if (name.isEmpty()) {
+                            continue;
+                        }
+                        String fullName = service.isEmpty() ? name : service + " · " + name;
+                        Bucket bucket = buckets.get(fullName);
+                        if (bucket == null) {
+                            if (buckets.size() >= MAX_KEYS) {
+                                sampled = true;
+                                continue;
+                            }
+                            bucket = new Bucket(fullName);
+                            buckets.put(fullName, bucket);
+                        }
+                        long nanos = span.getEndTimeUnixNano() - span.getStartTimeUnixNano();
+                        bucket.offer(nanos, random);
+                        if (bucket.totalCount > PER_KEY_RESERVOIR) {
+                            sampled = true;
+                        }
+                        totalCount++;
+                    }
+                }
+            }
+        }
+
+        public long totalCount() {
+            return totalCount;
+        }
+
+        public int distinctCount() {
+            return buckets.size();
+        }
+
+        public boolean isSampled() {
+            return sampled;
+        }
+
+        public List<Row> top(int limit) {
+            List<Row> rows = new ArrayList<Row>(buckets.size());
+            for (Bucket bucket : buckets.values()) {
+                if (bucket.filled == 0) {
+                    continue;
+                }
+                long[] sorted = Arrays.copyOf(bucket.reservoir, bucket.filled);
+                Arrays.sort(sorted);
+                int count = (int) Math.min(Integer.MAX_VALUE, bucket.totalCount);
+                rows.add(new Row(
+                        bucket.name,
+                        count,
+                        arrayPercentile(sorted, 0.50),
+                        arrayPercentile(sorted, 0.95),
+                        arrayPercentile(sorted, 0.99)));
+            }
+            rows.sort(Comparator.comparingLong((Row row) -> row.p95).reversed()
+                    .thenComparing(Comparator.comparingInt((Row row) -> row.count).reversed())
+                    .thenComparing(row -> row.name));
+            return Collections.unmodifiableList(rows.subList(0, Math.min(limit, rows.size())));
+        }
+
+        private static long arrayPercentile(long[] sorted, double fraction) {
+            int idx = Math.max(0, (int) Math.ceil(sorted.length * fraction) - 1);
+            return sorted[Math.min(idx, sorted.length - 1)];
+        }
+
+        private static final class Bucket {
+            private final String name;
+            private final long[] reservoir = new long[PER_KEY_RESERVOIR];
+            private int filled;
+            private long totalCount;
+
+            private Bucket(String name) {
+                this.name = name;
+            }
+
+            private void offer(long nanos, Random random) {
+                totalCount++;
+                if (filled < PER_KEY_RESERVOIR) {
+                    reservoir[filled++] = nanos;
+                } else {
+                    long index = (random.nextLong() & Long.MAX_VALUE) % totalCount;
+                    if (index < PER_KEY_RESERVOIR) {
+                        reservoir[(int) index] = nanos;
+                    }
+                }
+            }
         }
     }
 

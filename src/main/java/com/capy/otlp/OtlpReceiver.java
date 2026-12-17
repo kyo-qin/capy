@@ -28,18 +28,20 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
-/** 接收并保存一次本地会话的 OTLP/HTTP Protobuf 批次。 */
+/** 接收并保存一次本地会话的 OTLP/HTTP Protobuf 批次（gzip 压缩与滚动淘汰）。 */
 public final class OtlpReceiver implements AutoCloseable {
 
+    public static final long DEFAULT_MAX_TRACE_BYTES = 256L * 1024 * 1024;
+    private static final long MAX_METRIC_BYTES = 128L * 1024 * 1024;
     private static final String PROTOBUF = "application/x-protobuf";
     private static final String TRACES_PATH = "/v1/traces";
     private static final String METRICS_PATH = "/v1/metrics";
-    private static final int MAX_BATCH_BYTES = 4 * 1024 * 1024;
-    private static final long MAX_CAPTURE_BYTES = 128L * 1024 * 1024;
-    private static final long MAX_CAPTURE_BATCHES = 10000L;
+    private static final int MAX_BATCH_BYTES = 8 * 1024 * 1024;
     private static final int MAX_LIVE_SAMPLES = 20000;
     private static final long LIVE_WINDOW_MS = 60000L;
 
@@ -47,34 +49,55 @@ public final class OtlpReceiver implements AutoCloseable {
     private final int port;
     private final Path captureDirectory;
     private final PrintStream status;
+    private final long maxTraceBytes;
     private volatile boolean running;
-    private volatile CaptureStatus captureStatus = new CaptureStatus(0L, 0L, 0L, "");
+    private volatile CaptureStatus captureStatus = new CaptureStatus(0L, 0L, 0L, "", 0L, 0L);
     private final OtlpLiveMetrics liveMetrics = new OtlpLiveMetrics();
     private final Deque<OtlpSpanLatencies.Sample> recentRoutes = new ArrayDeque<OtlpSpanLatencies.Sample>();
     private List<OtlpSpanLatencies.Row> topRoutes = Collections.emptyList();
     private long topRoutesRefreshNanos = System.nanoTime() - TimeUnit.SECONDS.toNanos(1);
-    private long savedBytes;
-    private long savedBatches;
+    private final Object storageLock = new Object();
+    private final Deque<SavedBatch> traceBatches = new ArrayDeque<SavedBatch>();
+    private final Deque<SavedBatch> metricBatches = new ArrayDeque<SavedBatch>();
+    private long savedTraceBytes;
+    private long savedMetricBytes;
+    private long evictedTraceBatches;
+    private long nextBatchSeq;
 
     public static final class CaptureStatus {
         public final long spanCount;
         public final long metricCount;
         public final long lastReceivedAt;
         public final String error;
+        public final long savedBytes;
+        public final long evictedTraceBatches;
 
-        private CaptureStatus(long spanCount, long metricCount, long lastReceivedAt, String error) {
+        private CaptureStatus(
+                long spanCount,
+                long metricCount,
+                long lastReceivedAt,
+                String error,
+                long savedBytes,
+                long evictedTraceBatches) {
             this.spanCount = spanCount;
             this.metricCount = metricCount;
             this.lastReceivedAt = lastReceivedAt;
             this.error = error;
+            this.savedBytes = savedBytes;
+            this.evictedTraceBatches = evictedTraceBatches;
         }
     }
 
     public OtlpReceiver(int port, Path outputDirectory, PrintStream status) throws IOException {
+        this(port, outputDirectory, status, DEFAULT_MAX_TRACE_BYTES);
+    }
+
+    public OtlpReceiver(int port, Path outputDirectory, PrintStream status, long maxTraceBytes) throws IOException {
         this.status = status;
+        this.maxTraceBytes = maxTraceBytes > 0L ? maxTraceBytes : DEFAULT_MAX_TRACE_BYTES;
         Files.createDirectories(outputDirectory);
         captureDirectory = Files.createTempDirectory(outputDirectory, "otlp-");
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 16);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 64);
         this.port = server.getAddress().getPort();
         server.createContext(TRACES_PATH, exchange -> receive(exchange, TRACES_PATH, true));
         server.createContext(METRICS_PATH, exchange -> receive(exchange, METRICS_PATH, false));
@@ -99,6 +122,10 @@ public final class OtlpReceiver implements AutoCloseable {
 
     public CaptureStatus getCaptureStatus() {
         return captureStatus;
+    }
+
+    public long getMaxTraceBytes() {
+        return maxTraceBytes;
     }
 
     public Path getCaptureDirectory() {
@@ -160,7 +187,7 @@ public final class OtlpReceiver implements AutoCloseable {
                 metricBatch = traces ? null : ExportMetricsServiceRequest.parseFrom(data);
                 count = traces ? countSpans(traceBatch) : countMetrics(metricBatch);
             } catch (BatchTooLargeException e) {
-                sendError(exchange, 413, 8, "采集批次解压后超过 4 MiB");
+                sendError(exchange, 413, 8, "采集批次解压后超过 8 MiB");
                 return;
             } catch (InvalidProtocolBufferException e) {
                 sendError(exchange, 400, 3, "OTLP Protobuf 数据格式无效");
@@ -171,12 +198,6 @@ public final class OtlpReceiver implements AutoCloseable {
             }
 
             if (count > 0) {
-                if (savedBytes + data.length > MAX_CAPTURE_BYTES || savedBatches >= MAX_CAPTURE_BATCHES) {
-                    String message = "采集会话已达到保存上限，请启动新的采集会话";
-                    updateError(message);
-                    sendError(exchange, 507, 8, message);
-                    return;
-                }
                 try {
                     saveBatch(data, traces, count);
                 } catch (IOException e) {
@@ -248,28 +269,87 @@ public final class OtlpReceiver implements AutoCloseable {
     }
 
     private void saveBatch(byte[] data, boolean traces, int count) throws IOException {
-        String name = (traces ? "traces-" : "metrics-") + (savedBatches + 1) + ".pb";
-        Path temporary = captureDirectory.resolve(name + ".tmp");
-        try {
-            Files.write(temporary, data);
-            Files.move(temporary, captureDirectory.resolve(name), StandardCopyOption.ATOMIC_MOVE);
-        } finally {
-            Files.deleteIfExists(temporary);
+        byte[] compressed = gzip(data);
+        String name;
+        CaptureStatus snapshot;
+        synchronized (storageLock) {
+            long seq = ++nextBatchSeq;
+            name = (traces ? "traces-" : "metrics-") + seq + ".pb.gz";
+            Path target = captureDirectory.resolve(name);
+            Path temporary = captureDirectory.resolve(name + ".tmp");
+            try {
+                Files.write(temporary, compressed);
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
+            if (traces) {
+                evictExcess(traceBatches, compressed.length, maxTraceBytes, true);
+                traceBatches.addLast(new SavedBatch(target, compressed.length));
+                savedTraceBytes += compressed.length;
+            } else {
+                evictExcess(metricBatches, compressed.length, MAX_METRIC_BYTES, false);
+                metricBatches.addLast(new SavedBatch(target, compressed.length));
+                savedMetricBytes += compressed.length;
+            }
+            CaptureStatus current = captureStatus;
+            snapshot = new CaptureStatus(
+                    current.spanCount + (traces ? count : 0),
+                    current.metricCount + (traces ? 0 : count),
+                    System.currentTimeMillis(),
+                    "",
+                    savedTraceBytes + savedMetricBytes,
+                    evictedTraceBatches);
+            captureStatus = snapshot;
         }
-        savedBytes += data.length;
-        savedBatches++;
-        CaptureStatus current = captureStatus;
-        captureStatus = new CaptureStatus(current.spanCount + (traces ? count : 0),
-                current.metricCount + (traces ? 0 : count), System.currentTimeMillis(), "");
         if (status != null) {
-            status.printf("已保存 %s（累计 %d 个 Span、%d 条指标记录）%n",
-                    name, captureStatus.spanCount, captureStatus.metricCount);
+            status.printf(Locale.ROOT, "已保存 %s（累计 %d 个 Span、%d 条指标记录，保留 %.1f MiB）%n",
+                    name, snapshot.spanCount, snapshot.metricCount, snapshot.savedBytes / (1024.0 * 1024.0));
         }
     }
 
+    private void evictExcess(Deque<SavedBatch> queue, long incomingBytes, long maxBytes, boolean traceQueue)
+            throws IOException {
+        long currentBytes = traceQueue ? savedTraceBytes : savedMetricBytes;
+        while (!queue.isEmpty() && currentBytes + incomingBytes > maxBytes) {
+            SavedBatch oldest = queue.pollFirst();
+            Files.deleteIfExists(oldest.path);
+            currentBytes -= oldest.bytes;
+            if (traceQueue) {
+                evictedTraceBatches++;
+            }
+        }
+        if (traceQueue) {
+            savedTraceBytes = currentBytes;
+        } else {
+            savedMetricBytes = currentBytes;
+        }
+    }
+
+    private static byte[] gzip(byte[] raw) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(256, raw.length / 4));
+        try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
+            gzip.write(raw);
+        }
+        return out.toByteArray();
+    }
+
     private void updateError(String error) {
-        CaptureStatus current = captureStatus;
-        captureStatus = new CaptureStatus(current.spanCount, current.metricCount, current.lastReceivedAt, error);
+        synchronized (storageLock) {
+            CaptureStatus current = captureStatus;
+            captureStatus = new CaptureStatus(current.spanCount, current.metricCount, current.lastReceivedAt,
+                    error, current.savedBytes, current.evictedTraceBatches);
+        }
+    }
+
+    private static final class SavedBatch {
+        private final Path path;
+        private final long bytes;
+
+        private SavedBatch(Path path, long bytes) {
+            this.path = path;
+            this.bytes = bytes;
+        }
     }
 
     private static void sendError(HttpExchange exchange, int status, int code, String message) throws IOException {

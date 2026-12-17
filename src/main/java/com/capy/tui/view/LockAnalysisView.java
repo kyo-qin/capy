@@ -34,7 +34,7 @@ public final class LockAnalysisView {
         }
 
         // 顶部死锁与建议横幅
-        canvas.drawBox(x, y, w, 4, "锁竞争与死锁概览", false);
+        canvas.drawPanel(x, y, w, 4, "锁竞争与死锁概览", false);
         boolean hasDeadlock = !res.getDeadlocks().isEmpty();
         String topMsg = hasDeadlock
                 ? "!!! 严重告警：检测到 " + res.getDeadlocks().size() + " 组 JVM 级死锁 !!!"
@@ -51,8 +51,8 @@ public final class LockAnalysisView {
             list.addAll(res.getConditionWaits());
         }
 
-        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(x, y + 4, w, h - 4);
-        canvas.drawBox(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
+        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(canvas, x, y + 4, w, h - 4, state.isDetailFocus());
+        canvas.drawPanel(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
                 "锁对象列表 (" + list.size() + ")", !state.isDetailFocus());
         int innerX = layout.leftX + 1;
         int innerW = layout.leftW - 2;
@@ -75,11 +75,11 @@ public final class LockAnalysisView {
                         : (item.isConditionWaitOnly() ? Theme.FG_MUTED : Theme.FG_WARN);
                 canvas.drawPaddedText(innerX, layout.leftY + 1 + i,
                         DisplayWidthUtils.padRightToWidth(line, innerW), fg,
-                        sel ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
+                        sel && !state.isDetailFocus() ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
             }
         }
 
-        canvas.drawBox(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "持有者堆栈与等待者列表", state.isDetailFocus());
+        canvas.drawPanel(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "持有者堆栈与等待者列表", state.isDetailFocus());
         List<String> lines = new ArrayList<String>();
         if (hasDeadlock) {
             lines.add("=== JVM 死锁详情 ===");
@@ -107,7 +107,10 @@ public final class LockAnalysisView {
                 lines.add("  - " + wt.getName() + " [" + wt.getState().getDisplayName() + "] " + wt.getTopFrame());
             }
         }
-        canvas.drawWrappedLines(layout.rightX + 2, layout.rightY + 1, layout.rightW - 4, layout.rightH - 2,
+        int limit = canvas.drawWrappedLines(layout.rightX + 2, layout.rightY + 1, layout.rightW - 4, layout.rightH - 2,
                 lines, state.getLockDetailScroll(), Theme.FG_NORMAL);
+        if (state.isDetailFocus() && state.getLockDetailScroll() > limit) {
+            state.setLockDetailScroll(limit);
+        }
     }
 }

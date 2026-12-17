@@ -1,5 +1,17 @@
 package com.capy.config;
 
+import java.io.IOException;
+import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
 /**
  * OpenAI Chat Completions 兼容接口配置（默认对接 DeepSeek 公网地址，支持自定义地址、密钥与模型）。
  */
@@ -8,7 +20,7 @@ public class AiConfig {
     public static final String DEFAULT_API_URL = "https://api.deepseek.com/v1/chat/completions";
     public static final String DEFAULT_MODEL = "deepseek-chat";
     public static final int DEFAULT_CONNECT_TIMEOUT_MS = 15000;
-    public static final int DEFAULT_READ_TIMEOUT_MS = 90000;
+    public static final int DEFAULT_READ_TIMEOUT_MS = 180000;
 
     private final String apiUrl;
     private final String endpointUrl;
@@ -37,9 +49,10 @@ public class AiConfig {
     }
 
     /**
-     * 按优先级解析 AI 配置：命令行参数 > JVM 系统属性 > 环境变量 > 默认值。
+     * 按优先级解析 AI 配置：命令行参数 > JVM 系统属性 > 环境变量 > 本地 .env.local > 默认值。
      */
     public static AiConfig resolve(String cliUrl, String cliKey, String cliModel) {
+        Map<String, String> dotEnv = loadLocalEnvFile();
         String url = firstNonEmpty(
                 cliUrl,
                 System.getProperty("capy.ai.url"),
@@ -47,6 +60,9 @@ public class AiConfig {
                 System.getProperty("systool.ai.url"),
                 System.getenv("SYSTOOL_AI_URL"),
                 System.getenv("OPENAI_BASE_URL"),
+                dotEnv.get("CAPY_AI_URL"),
+                dotEnv.get("SYSTOOL_AI_URL"),
+                dotEnv.get("OPENAI_BASE_URL"),
                 DEFAULT_API_URL);
         String key = firstNonEmpty(
                 cliKey,
@@ -55,6 +71,9 @@ public class AiConfig {
                 System.getProperty("systool.ai.key"),
                 System.getenv("SYSTOOL_AI_KEY"),
                 System.getenv("OPENAI_API_KEY"),
+                dotEnv.get("CAPY_AI_KEY"),
+                dotEnv.get("SYSTOOL_AI_KEY"),
+                dotEnv.get("OPENAI_API_KEY"),
                 "");
         String model = firstNonEmpty(
                 cliModel,
@@ -62,8 +81,66 @@ public class AiConfig {
                 System.getenv("CAPY_AI_MODEL"),
                 System.getProperty("systool.ai.model"),
                 System.getenv("SYSTOOL_AI_MODEL"),
+                dotEnv.get("CAPY_AI_MODEL"),
+                dotEnv.get("SYSTOOL_AI_MODEL"),
                 DEFAULT_MODEL);
         return new AiConfig(url, key, model);
+    }
+
+    /**
+     * 兜底自动读取当前工作目录或 capy.jar 同级/上级目录的 .env.local（即使直接 java -jar 启动也能加载 AI 参数）。
+     */
+    private static Map<String, String> loadLocalEnvFile() {
+        List<Path> candidates = new ArrayList<Path>();
+        candidates.add(Paths.get(".env.local").toAbsolutePath().normalize());
+        try {
+            Path codeLocation = Paths.get(AiConfig.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            Path baseDir = Files.isDirectory(codeLocation) ? codeLocation : codeLocation.getParent();
+            if (baseDir != null) {
+                candidates.add(baseDir.resolve(".env.local").normalize());
+                if (baseDir.getParent() != null) {
+                    candidates.add(baseDir.getParent().resolve(".env.local").normalize());
+                }
+            }
+        } catch (URISyntaxException | SecurityException | IllegalArgumentException ignored) {
+        }
+        for (Path candidate : candidates) {
+            if (candidate != null && Files.isRegularFile(candidate)) {
+                return parseEnvFile(candidate);
+            }
+        }
+        return Collections.emptyMap();
+    }
+
+    static Map<String, String> parseEnvFile(Path file) {
+        Map<String, String> values = new LinkedHashMap<String, String>();
+        try {
+            List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+            for (String raw : lines) {
+                String line = raw.trim();
+                if (line.isEmpty() || line.startsWith("#")) {
+                    continue;
+                }
+                if (line.startsWith("export ")) {
+                    line = line.substring(7).trim();
+                }
+                int eq = line.indexOf('=');
+                if (eq <= 0) {
+                    continue;
+                }
+                String k = line.substring(0, eq).trim();
+                String v = line.substring(eq + 1).trim();
+                if (v.length() >= 2 && ((v.startsWith("\"") && v.endsWith("\""))
+                        || (v.startsWith("'") && v.endsWith("'")))) {
+                    v = v.substring(1, v.length() - 1);
+                }
+                if (!k.isEmpty() && !v.isEmpty()) {
+                    values.put(k, v);
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return values;
     }
 
     /**

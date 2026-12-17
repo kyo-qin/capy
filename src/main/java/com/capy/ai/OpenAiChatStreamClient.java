@@ -216,7 +216,26 @@ public class OpenAiChatStreamClient {
         }
 
         public void cancel() {
-            cancelled.set(true);
+            if (markCancelled()) {
+                runCancelHook();
+                disconnect();
+            }
+        }
+
+        public void cancelAsync() {
+            if (markCancelled()) {
+                runCancelHook();
+                Thread worker = new Thread(this::disconnect, "capy-ai-disconnect");
+                worker.setDaemon(true);
+                worker.start();
+            }
+        }
+
+        private synchronized boolean markCancelled() {
+            return cancelled.compareAndSet(false, true);
+        }
+
+        private void disconnect() {
             HttpURLConnection conn = connectionRef.get();
             if (conn != null) {
                 try {
@@ -224,6 +243,9 @@ public class OpenAiChatStreamClient {
                 } catch (Exception ignored) {
                 }
             }
+        }
+
+        private void runCancelHook() {
             Runnable hook = cancelHookRef.getAndSet(null);
             if (hook != null) {
                 try {
@@ -284,6 +306,9 @@ public class OpenAiChatStreamClient {
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         effectiveHandle.bindConnection(conn);
         try {
+            if (effectiveHandle.isCancelled()) {
+                return;
+            }
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
             conn.setDoInput(true);
@@ -360,6 +385,9 @@ public class OpenAiChatStreamClient {
                         listener.onComplete();
                     }
                     return;
+                }
+                if (!extractObjectSliceByKey(payload, "error").isEmpty()) {
+                    throw new IOException("AI 流式响应错误：" + extractErrorMessage(payload));
                 }
                 StreamDelta delta = extractDeltaFromJson(payload);
                 if (listener != null && hasDeltaPayload(delta)) {

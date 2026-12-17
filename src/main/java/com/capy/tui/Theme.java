@@ -3,26 +3,65 @@ package com.capy.tui;
 import com.googlecode.lanterna.TextColor;
 
 /**
- * TUI 统一深色高对比主题配色定义。
+ * 将工作台的语义样式映射为当前终端可用的颜色。
  */
 public final class Theme {
 
-    public static final TextColor BG_BASE = TextColor.ANSI.BLACK;
-    public static final TextColor BG_HEADER = new TextColor.RGB(18, 28, 45);
-    public static final TextColor BG_SELECTED = new TextColor.RGB(31, 78, 120);
-    public static final TextColor BG_TAB_ACTIVE = new TextColor.RGB(24, 112, 168);
-    public static final TextColor BG_MODAL = new TextColor.RGB(22, 30, 44);
-    public static final TextColor BG_TOAST = new TextColor.RGB(26, 62, 42);
+    private static final String TERM = env("TERM");
+    private static final String COLORTERM = env("COLORTERM");
+    private static final String DEPTH = env("CAPY_TUI_COLOR");
+    private static final boolean NO_COLOR = "none".equals(DEPTH) || !env("NO_COLOR").isEmpty();
+    private static final boolean RGB = !NO_COLOR && ("truecolor".equals(DEPTH)
+            || DEPTH.isEmpty() && ("truecolor".equals(COLORTERM) || "24bit".equals(COLORTERM)));
+    private static final boolean INDEXED = !NO_COLOR && !RGB
+            && ("256".equals(DEPTH) || DEPTH.isEmpty() && TERM.contains("256color"));
+    private static final boolean LIGHT_BACKGROUND = env("COLORFGBG").matches(".*;(7|15)");
+    private static final TextColor DEFAULT = TextColor.ANSI.DEFAULT;
 
-    public static final TextColor FG_PRIMARY = TextColor.ANSI.WHITE_BRIGHT;
-    public static final TextColor FG_NORMAL = new TextColor.RGB(205, 214, 224);
-    public static final TextColor FG_MUTED = new TextColor.RGB(130, 145, 165);
-    public static final TextColor FG_ACCENT = TextColor.ANSI.CYAN_BRIGHT;
-    public static final TextColor FG_SUCCESS = TextColor.ANSI.GREEN_BRIGHT;
-    public static final TextColor FG_WARN = TextColor.ANSI.YELLOW_BRIGHT;
-    public static final TextColor FG_DANGER = TextColor.ANSI.RED_BRIGHT;
-    public static final TextColor FG_BORDER = new TextColor.RGB(72, 92, 118);
-    public static final TextColor FG_BORDER_ACTIVE = TextColor.ANSI.CYAN_BRIGHT;
+    public static final TextColor BG_BASE = DEFAULT;
+    public static final TextColor BG_HEADER = DEFAULT;
+    public static final TextColor BG_SELECTED = new TextColor.RGB(59, 61, 79);
+    public static final TextColor BG_TAB_ACTIVE = new TextColor.RGB(69, 71, 90);
+    public static final TextColor BG_MODAL = DEFAULT;
+
+    public static final TextColor FG_PRIMARY = DEFAULT;
+    public static final TextColor FG_NORMAL = DEFAULT;
+    public static final TextColor FG_MUTED = DEFAULT;
+    public static final TextColor FG_ACCENT = LIGHT_BACKGROUND ? TextColor.ANSI.BLUE : TextColor.ANSI.CYAN;
+    public static final TextColor FG_SUCCESS = LIGHT_BACKGROUND ? TextColor.ANSI.GREEN : TextColor.ANSI.GREEN_BRIGHT;
+    public static final TextColor FG_WARN = LIGHT_BACKGROUND ? DEFAULT : TextColor.ANSI.YELLOW_BRIGHT;
+    public static final TextColor FG_DANGER = LIGHT_BACKGROUND ? TextColor.ANSI.RED : TextColor.ANSI.RED_BRIGHT;
+    public static final TextColor FG_BORDER = DEFAULT;
+    public static final TextColor FG_BORDER_ACTIVE = FG_ACCENT;
+
+    static TextColor color(TextColor color) {
+        if (NO_COLOR) {
+            return DEFAULT;
+        }
+        if (color == BG_SELECTED || color == BG_TAB_ACTIVE) {
+            if (RGB) {
+                return color;
+            }
+            if (INDEXED) {
+                return TextColor.Indexed.fromRGB(color.getRed(), color.getGreen(), color.getBlue());
+            }
+            return DEFAULT;
+        }
+        return color;
+    }
+
+    static boolean isSelection(TextColor color) {
+        return color == BG_SELECTED || color == BG_TAB_ACTIVE;
+    }
+
+    static boolean isInverse(TextColor color) {
+        return !RGB && !INDEXED && isSelection(color);
+    }
+
+    private static String env(String key) {
+        String value = System.getenv(key);
+        return value == null ? "" : value.toLowerCase(java.util.Locale.ROOT);
+    }
 
     private Theme() {
     }

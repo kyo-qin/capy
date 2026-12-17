@@ -241,7 +241,7 @@ public class AiDiagnosisTest {
         String completedText = renderToString(streamingState, 140, 40);
         Assert.assertTrue(completedText.contains("[已完成]"));
         Assert.assertTrue(completedText.contains("核心结论"));
-        Assert.assertTrue(completedText.contains("w:保存"));
+        Assert.assertTrue(completedText.contains("w 保存"));
         Assert.assertTrue(completedText.contains("工具:只读+审批"));
     }
 
@@ -394,13 +394,13 @@ public class AiDiagnosisTest {
         state.setAiInputFocused(false);
         String chatBrowse = renderToString(state, 140, 40);
         Assert.assertTrue(chatBrowse.contains("会话#" + s1.getSequenceNo() + "/共2"));
-        Assert.assertTrue(chatBrowse.contains("n:新会话"));
-        Assert.assertTrue(chatBrowse.contains("h:历史"));
+        Assert.assertTrue(chatBrowse.contains("n 新会话"));
+        Assert.assertTrue(chatBrowse.contains("h 历史"));
 
         state.setAiInputFocused(true);
         String chatInput = renderToString(state, 140, 40);
-        Assert.assertTrue(chatInput.contains("Ctrl+N:新会话"));
-        Assert.assertTrue(chatInput.contains("Ctrl+L:历史"));
+        Assert.assertTrue(chatInput.contains("Ctrl+N 新会话"));
+        Assert.assertTrue(chatInput.contains("Ctrl+L 历史"));
 
         state.setAiChatHistoryView(true);
         state.setAiChatHistoryCursor(0);

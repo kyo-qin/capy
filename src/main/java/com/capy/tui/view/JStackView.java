@@ -38,23 +38,21 @@ public final class JStackView {
         }
 
         // 顶部状态统计条
-        canvas.drawBox(x, y, w, 4, "JStack 概览 [" + dump.getSourceDescription() + "]", false);
-        String stats = "总线程:" + dump.getTotalThreads()
-                + "  RUNNABLE:" + dump.getRunnableCount()
+        canvas.drawPanel(x, y, w, 4, "JStack 概览 [" + dump.getSourceDescription() + "]", false);
+        String stats = "线程总数 " + dump.getTotalThreads()
+                + "  死锁 " + dump.getDeadlocks().size()
                 + "  BLOCKED:" + dump.getBlockedCount()
+                + "  RUNNABLE:" + dump.getRunnableCount()
                 + "  WAITING:" + dump.getWaitingCount()
-                + "  TIMED_WAITING:" + dump.getTimedWaitingCount()
-                + "  死锁:" + dump.getDeadlocks().size()
-                + "  | 采样:" + FormatUtils.formatShortTime(dump.getSampleTimeMs());
+                + "  TIMED_WAITING:" + dump.getTimedWaitingCount();
         canvas.drawText(x + 2, y + 1, stats,
                 dump.getDeadlocks().isEmpty() ? Theme.FG_ACCENT : Theme.FG_DANGER, Theme.BG_BASE, w - 4, true);
 
         String subMode = state.isJstackPoolSubView() ? "线程池健康画像" : "线程明细";
         String stLabel = state.getJstackStateFilter() == null ? "全部" : state.getJstackStateFilter().getDisplayName();
         canvas.drawText(x + 2, y + 2,
-                "子视图:[" + subMode + "]  状态过滤:" + stLabel
-                        + (state.getJstackFilter().isEmpty() ? "" : "  关键字:" + state.getJstackFilter())
-                        + "   (v:切线程池画像  f:状态过滤  /:搜索  a:加入对比池  i:导入离线堆栈  r:刷新)",
+                subMode + "  状态 " + stLabel + "  采样 " + FormatUtils.formatShortTime(dump.getSampleTimeMs())
+                        + (state.getJstackFilter().isEmpty() ? "" : "  关键字:" + state.getJstackFilter()),
                 Theme.FG_MUTED, Theme.BG_BASE, w - 4, false);
 
         if (state.isJstackPoolSubView()) {
@@ -62,9 +60,9 @@ public final class JStackView {
             return;
         }
 
-        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(x, y + 4, w, h - 4);
+        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(canvas, x, y + 4, w, h - 4, state.isDetailFocus());
         List<ThreadInfo> threads = ViewUtils.filterThreads(state);
-        canvas.drawBox(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
+        canvas.drawPanel(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
                 "线程列表 (" + threads.size() + ")", !state.isDetailFocus());
 
         int innerX = layout.leftX + 1;
@@ -81,21 +79,25 @@ public final class JStackView {
                 boolean sel = (idx == cursor);
                 String st = DisplayWidthUtils.padRightToWidth(ti.getState().getDisplayName(), 13);
                 String nid = DisplayWidthUtils.padRightToWidth(ti.getNidHex(), 8);
-                int nameW = Math.max(8, innerW - 24);
-                String row = st + " " + nid + " " + DisplayWidthUtils.padRightToWidth(ti.getName(), nameW);
+                int nameW = Math.max(8, innerW - 26);
+                String row = (sel && !state.isDetailFocus() ? "> " : "  ") + st + " " + nid + " "
+                        + DisplayWidthUtils.padRightToWidth(ti.getName(), nameW);
                 TextColor fg = stateColor(ti.getState());
-                TextColor bg = sel ? Theme.BG_SELECTED : Theme.BG_BASE;
+                TextColor bg = sel && !state.isDetailFocus() ? Theme.BG_SELECTED : Theme.BG_BASE;
                 canvas.drawPaddedText(innerX, layout.leftY + 1 + i, row, fg, bg, innerW, sel);
             }
         }
 
-        canvas.drawBox(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "完整堆栈与持锁明细", state.isDetailFocus());
+        canvas.drawPanel(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "完整堆栈与持锁明细", state.isDetailFocus());
         if (!threads.isEmpty()) {
             ThreadInfo selThread = threads.get(Math.min(state.getJstackCursor(), threads.size() - 1));
             List<String> detailLines = buildThreadDetailLines(selThread);
-            canvas.drawWrappedLines(
+            int limit = canvas.drawWrappedLines(
                     layout.rightX + 2, layout.rightY + 1, layout.rightW - 4, layout.rightH - 2,
                     detailLines, state.getJstackDetailScroll(), Theme.FG_NORMAL);
+            if (state.isDetailFocus() && state.getJstackDetailScroll() > limit) {
+                state.setJstackDetailScroll(limit);
+            }
         }
     }
 
@@ -103,7 +105,7 @@ public final class JStackView {
             RenderCanvas canvas, AppState state, ThreadDumpSnapshot dump, int x, int y, int w, int h) {
         List<ThreadPoolSummary> pools = dump.getThreadPools();
         String title = "线程池健康画像 (" + pools.size() + " 组，按总数降序)";
-        canvas.drawBox(x, y, w, h, title, true);
+        canvas.drawPanel(x, y, w, h, title, true);
         int innerX = x + 1;
         int innerW = w - 2;
         int nameW = Math.max(18, (int) (innerW * 0.30));
@@ -132,7 +134,7 @@ public final class JStackView {
                     + DisplayWidthUtils.padLeftToWidth(FormatUtils.formatPercent(p.getBusyPercent()), 7) + "  "
                     + DisplayWidthUtils.padRightToWidth(p.getSampleTopFrame(), frameW);
             TextColor fg = (p.getTotalCount() >= 10 && p.getBusyPercent() >= 85.0) ? Theme.FG_WARN : Theme.FG_NORMAL;
-            canvas.drawPaddedText(innerX, y + 2 + i, line, fg, sel ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
+            canvas.drawPaddedText(innerX, y + 2 + i, line, fg, sel && !state.isDetailFocus() ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
         }
     }
 

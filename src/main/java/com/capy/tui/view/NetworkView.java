@@ -41,7 +41,7 @@ public final class NetworkView {
         }
 
         // 顶部状态分布与告警
-        canvas.drawBox(x, y, w, 5, "网络连接概览 [" + net.getSourceDescription() + "]", false);
+        canvas.drawPanel(x, y, w, 5, "网络连接概览 [" + net.getSourceDescription() + "]", false);
         StringBuilder stateLine = new StringBuilder("总连接:" + net.getTotalRawCount() + "  ");
         for (int i = 0; i < Math.min(5, net.getStateAggregates().size()); i++) {
             NetworkStateAggregate sa = net.getStateAggregates().get(i);
@@ -65,7 +65,7 @@ public final class NetworkView {
 
         int bodyY = y + 5;
         int bodyH = Math.max(4, h - 5);
-        canvas.drawBox(x, bodyY, w, bodyH, SUB_VIEW_NAMES[state.getNetworkSubView()], true);
+        canvas.drawPanel(x, bodyY, w, bodyH, SUB_VIEW_NAMES[state.getNetworkSubView()], true);
 
         int innerX = x + 1;
         int innerW = w - 2;
@@ -87,13 +87,7 @@ public final class NetworkView {
     private static void renderEndpoints(
             RenderCanvas canvas, AppState state, NetworkAnalysisResult net,
             int x, int y, int w, int rows, String kw) {
-        List<NetworkEndpointAggregate> list = new ArrayList<NetworkEndpointAggregate>();
-        for (int i = 0; i < net.getEndpointAggregates().size(); i++) {
-            NetworkEndpointAggregate ea = net.getEndpointAggregates().get(i);
-            if (kw.isEmpty() || ea.getEndpoint().toLowerCase(Locale.ROOT).contains(kw)) {
-                list.add(ea);
-            }
-        }
+        List<NetworkEndpointAggregate> list = filterEndpoints(net, kw);
         int epW = Math.max(18, w - 38);
         String hdr = DisplayWidthUtils.padRightToWidth("协议", 5) + " "
                 + DisplayWidthUtils.padRightToWidth("远端目标 IP:端口", epW) + " "
@@ -122,13 +116,7 @@ public final class NetworkView {
     private static void renderHosts(
             RenderCanvas canvas, AppState state, NetworkAnalysisResult net,
             int x, int y, int w, int rows, String kw) {
-        List<NetworkHostAggregate> list = new ArrayList<NetworkHostAggregate>();
-        for (int i = 0; i < net.getHostAggregates().size(); i++) {
-            NetworkHostAggregate ha = net.getHostAggregates().get(i);
-            if (kw.isEmpty() || ha.getRemoteIp().toLowerCase(Locale.ROOT).contains(kw)) {
-                list.add(ha);
-            }
-        }
+        List<NetworkHostAggregate> list = filterHosts(net, kw);
         int ipW = Math.max(18, w - 38);
         String hdr = DisplayWidthUtils.padRightToWidth("远端 IP 地址", ipW) + " "
                 + DisplayWidthUtils.padLeftToWidth("总连接", 7) + " "
@@ -157,13 +145,7 @@ public final class NetworkView {
     private static void renderListens(
             RenderCanvas canvas, AppState state, NetworkAnalysisResult net,
             int x, int y, int w, int rows, String kw) {
-        List<NetworkListenAggregate> list = new ArrayList<NetworkListenAggregate>();
-        for (int i = 0; i < net.getListenAggregates().size(); i++) {
-            NetworkListenAggregate la = net.getListenAggregates().get(i);
-            if (kw.isEmpty() || la.getLocalAddress().toLowerCase(Locale.ROOT).contains(kw)) {
-                list.add(la);
-            }
-        }
+        List<NetworkListenAggregate> list = filterListens(net, kw);
         int addrW = Math.max(18, w - 34);
         String hdr = DisplayWidthUtils.padRightToWidth("协议", 5) + " "
                 + DisplayWidthUtils.padRightToWidth("本地监听地址", addrW) + " "
@@ -190,16 +172,7 @@ public final class NetworkView {
     private static void renderRaw(
             RenderCanvas canvas, AppState state, NetworkAnalysisResult net,
             int x, int y, int w, int rows, String kw) {
-        List<NetworkConnectionItem> list = new ArrayList<NetworkConnectionItem>();
-        for (int i = 0; i < net.getRawConnections().size(); i++) {
-            NetworkConnectionItem item = net.getRawConnections().get(i);
-            if (kw.isEmpty()
-                    || item.getLocalAddressText().toLowerCase(Locale.ROOT).contains(kw)
-                    || item.getRemoteAddressText().toLowerCase(Locale.ROOT).contains(kw)
-                    || item.getState().toLowerCase(Locale.ROOT).contains(kw)) {
-                list.add(item);
-            }
-        }
+        List<NetworkConnectionItem> list = filterRaw(net, kw);
         int halfW = Math.max(14, (w - 22) / 2);
         String hdr = DisplayWidthUtils.padRightToWidth("协议", 5) + " "
                 + DisplayWidthUtils.padRightToWidth("本地地址", halfW) + " "
@@ -219,5 +192,86 @@ public final class NetworkView {
             TextColor fg = "CLOSE_WAIT".equals(c.getState()) ? Theme.FG_DANGER : Theme.FG_NORMAL;
             canvas.drawPaddedText(x, y + 2 + i, line, fg, sel ? Theme.BG_SELECTED : Theme.BG_BASE, w, sel);
         }
+    }
+    public static int visibleRowCount(AppState state) {
+        return visibleRowKeys(state).size();
+    }
+
+    public static List<String> visibleRowKeys(AppState state) {
+        NetworkAnalysisResult result = state.getNetworkResult();
+        List<String> keys = new ArrayList<String>();
+        if (result == null) {
+            return keys;
+        }
+        String query = state.getNetworkFilter().trim().toLowerCase(Locale.ROOT);
+        switch (state.getNetworkSubView()) {
+            case 0:
+                for (NetworkEndpointAggregate row : filterEndpoints(result, query)) {
+                    keys.add(row.getProtocol() + " " + row.getEndpoint());
+                }
+                break;
+            case 1:
+                for (NetworkHostAggregate row : filterHosts(result, query)) {
+                    keys.add(row.getRemoteIp());
+                }
+                break;
+            case 2:
+                for (NetworkListenAggregate row : filterListens(result, query)) {
+                    keys.add(row.getProtocol() + " " + row.getLocalAddress());
+                }
+                break;
+            default:
+                for (NetworkConnectionItem row : filterRaw(result, query)) {
+                    keys.add(row.getProtocol() + " " + row.getLocalAddressText() + " " + row.getRemoteAddressText());
+                }
+        }
+        return keys;
+    }
+
+    private static List<NetworkEndpointAggregate> filterEndpoints(NetworkAnalysisResult net, String kw) {
+        List<NetworkEndpointAggregate> list = new ArrayList<NetworkEndpointAggregate>();
+        for (int i = 0; i < net.getEndpointAggregates().size(); i++) {
+            NetworkEndpointAggregate ea = net.getEndpointAggregates().get(i);
+            if (kw.isEmpty() || ea.getEndpoint().toLowerCase(Locale.ROOT).contains(kw)) {
+                list.add(ea);
+            }
+        }
+        return list;
+    }
+
+    private static List<NetworkHostAggregate> filterHosts(NetworkAnalysisResult net, String kw) {
+        List<NetworkHostAggregate> list = new ArrayList<NetworkHostAggregate>();
+        for (int i = 0; i < net.getHostAggregates().size(); i++) {
+            NetworkHostAggregate ha = net.getHostAggregates().get(i);
+            if (kw.isEmpty() || ha.getRemoteIp().toLowerCase(Locale.ROOT).contains(kw)) {
+                list.add(ha);
+            }
+        }
+        return list;
+    }
+
+    private static List<NetworkListenAggregate> filterListens(NetworkAnalysisResult net, String kw) {
+        List<NetworkListenAggregate> list = new ArrayList<NetworkListenAggregate>();
+        for (int i = 0; i < net.getListenAggregates().size(); i++) {
+            NetworkListenAggregate la = net.getListenAggregates().get(i);
+            if (kw.isEmpty() || la.getLocalAddress().toLowerCase(Locale.ROOT).contains(kw)) {
+                list.add(la);
+            }
+        }
+        return list;
+    }
+
+    private static List<NetworkConnectionItem> filterRaw(NetworkAnalysisResult net, String kw) {
+        List<NetworkConnectionItem> list = new ArrayList<NetworkConnectionItem>();
+        for (int i = 0; i < net.getRawConnections().size(); i++) {
+            NetworkConnectionItem item = net.getRawConnections().get(i);
+            if (kw.isEmpty()
+                    || item.getLocalAddressText().toLowerCase(Locale.ROOT).contains(kw)
+                    || item.getRemoteAddressText().toLowerCase(Locale.ROOT).contains(kw)
+                    || item.getState().toLowerCase(Locale.ROOT).contains(kw)) {
+                list.add(item);
+            }
+        }
+        return list;
     }
 }

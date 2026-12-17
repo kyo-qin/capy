@@ -31,7 +31,7 @@ public final class StackDiffView {
         List<ThreadDumpSnapshot> pool = state.getDiffPoolCopy();
         StackDiffResult diff = state.getStackDiffResult();
 
-        canvas.drawBox(x, y, w, 4, "堆栈对比池 (" + pool.size() + " 帧)", false);
+        canvas.drawPanel(x, y, w, 4, "堆栈对比池 (" + pool.size() + " 帧)", false);
         String topSummary = pool.size() < 2
                 ? "当前对比池仅 " + pool.size() + " 帧，至少需要 2 帧才可进行对比"
                 : "持续阻塞:" + diff.getStuckBlockedCount()
@@ -60,9 +60,9 @@ public final class StackDiffView {
             return;
         }
 
-        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(x, y + 4, w, h - 4);
+        ViewUtils.SplitLayout layout = ViewUtils.computeSplit(canvas, x, y + 4, w, h - 4, state.isDetailFocus());
         List<ThreadDiffItem> items = diff.getItems();
-        canvas.drawBox(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
+        canvas.drawPanel(layout.leftX, layout.leftY, layout.leftW, layout.leftH,
                 "线程变化排行 (" + items.size() + ")", !state.isDetailFocus());
         int innerX = layout.leftX + 1;
         int innerW = layout.leftW - 2;
@@ -80,10 +80,10 @@ public final class StackDiffView {
                     + DisplayWidthUtils.padRightToWidth(item.getThreadName(), nameW);
             TextColor fg = categoryColor(item.getCategory());
             canvas.drawPaddedText(innerX, layout.leftY + 1 + i, row, fg,
-                    sel ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
+                    sel && !state.isDetailFocus() ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
         }
 
-        canvas.drawBox(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "各帧状态与堆栈对比详情", state.isDetailFocus());
+        canvas.drawPanel(layout.rightX, layout.rightY, layout.rightW, layout.rightH, "各帧状态与堆栈对比详情", state.isDetailFocus());
         if (!items.isEmpty()) {
             ThreadDiffItem selItem = items.get(cursor);
             List<String> lines = new ArrayList<String>();
@@ -102,15 +102,18 @@ public final class StackDiffView {
                     }
                 }
             }
-            canvas.drawWrappedLines(layout.rightX + 2, layout.rightY + 1, layout.rightW - 4, layout.rightH - 2,
+            int limit = canvas.drawWrappedLines(layout.rightX + 2, layout.rightY + 1, layout.rightW - 4, layout.rightH - 2,
                     lines, state.getDiffDetailScroll(), Theme.FG_NORMAL);
+            if (state.isDetailFocus() && state.getDiffDetailScroll() > limit) {
+                state.setDiffDetailScroll(limit);
+            }
         }
     }
 
     private static void renderHotMethods(
             RenderCanvas canvas, AppState state, StackDiffResult diff, int x, int y, int w, int h) {
         List<HotMethodItem> methods = diff.getHotMethods();
-        canvas.drawBox(x, y, w, h, "跨帧活跃栈顶热点方法 (" + methods.size() + ")", true);
+        canvas.drawPanel(x, y, w, h, "跨帧活跃栈顶热点方法 (" + methods.size() + ")", true);
         int innerX = x + 1;
         int innerW = w - 2;
         int methodW = Math.max(20, innerW - 24);
@@ -132,7 +135,7 @@ public final class StackDiffView {
                     + DisplayWidthUtils.padLeftToWidth(FormatUtils.formatPercent(hm.getPercentage()), 7) + " "
                     + DisplayWidthUtils.padLeftToWidth(String.valueOf(hm.getThreadCount()), 7);
             canvas.drawPaddedText(innerX, y + 2 + i, line, Theme.FG_NORMAL,
-                    sel ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
+                    sel && !state.isDetailFocus() ? Theme.BG_SELECTED : Theme.BG_BASE, innerW, sel);
         }
     }
 

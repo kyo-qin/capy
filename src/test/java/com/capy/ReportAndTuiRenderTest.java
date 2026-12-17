@@ -199,9 +199,9 @@ public class ReportAndTuiRenderTest {
         TuiApp.renderToCanvas(new RenderCanvas(lockedImg.newTextGraphics(), w, h), state);
         String lockedHeader = readRowText(lockedImg, 0, w);
         String lockedScreen = readAllText(lockedImg, w, h);
-        Assert.assertTrue("顶栏应显示锁定标识: " + lockedHeader, lockedHeader.contains("★ 已锁定 PID:1001"));
-        Assert.assertTrue("详情标题应显示已锁定标识", lockedScreen.contains("[★已锁定]"));
-        Assert.assertTrue("底部应提示可按回车取消锁定", lockedScreen.contains("Enter:取消锁定"));
+        Assert.assertTrue("顶栏应显示锁定标识: " + lockedHeader, lockedHeader.contains("已锁定 PID:1001"));
+        Assert.assertTrue("进程行应分别显示选中和锁定标记", lockedScreen.contains(">*1001"));
+        Assert.assertTrue("底部应提示可按回车取消锁定", lockedScreen.contains("Enter 解锁"));
 
         Assert.assertFalse(TuiApp.toggleTargetLock(state, proc));
         Assert.assertNull(state.getSelectedProcess());
@@ -213,7 +213,37 @@ public class ReportAndTuiRenderTest {
         String unlockedHeader = readRowText(unlockedImg, 0, w);
         String unlockedScreen = readAllText(unlockedImg, w, h);
         Assert.assertTrue("顶栏应显示未锁定标识: " + unlockedHeader, unlockedHeader.contains("[未锁定目标]"));
-        Assert.assertTrue("底部应提示可按回车锁定目标", unlockedScreen.contains("Enter:锁定目标"));
+        Assert.assertTrue("底部应提示可按回车锁定目标", unlockedScreen.contains("Enter 锁定"));
+    }
+
+    @Test
+    public void testOtlpAppPackagesInputAndModalRender() {
+        AppState state = new AppState(AppConfig.defaults());
+        Assert.assertTrue(state.getOtlpAppPackages().isEmpty());
+
+        state.setOtlpAppPackagesFromInput("com.a.order., com.b.pay；com.a.order  cn.c");
+        Assert.assertEquals(Arrays.asList("com.a.order", "com.b.pay", "cn.c"), state.getOtlpAppPackages());
+        Assert.assertEquals("com.a.order,com.b.pay,cn.c", state.formatOtlpAppPackages());
+
+        int w = 100;
+        int h = 24;
+        TextImage otlpImg = new BasicTextImage(new TerminalSize(w, h));
+        state.setActiveModal(AppState.ModalType.OTLP_CAPTURE);
+        TuiApp.renderToCanvas(new RenderCanvas(otlpImg.newTextGraphics(), w, h), state);
+        String otlpText = readAllText(otlpImg, w, h);
+        Assert.assertTrue("遥测窗口应展示业务包配置: " + otlpText, otlpText.contains("com.a.order, com.b.pay, cn.c"));
+        Assert.assertTrue("遥测窗口应展示 Agent 参数和命令菜单入口", otlpText.contains("v Agent 参数") && otlpText.contains("m 菜单"));
+
+        state.setInputBuffer(state.formatOtlpAppPackages());
+        state.setActiveModal(AppState.ModalType.INPUT_APP_PACKAGES);
+        TextImage inputImg = new BasicTextImage(new TerminalSize(w, h));
+        TuiApp.renderToCanvas(new RenderCanvas(inputImg.newTextGraphics(), w, h), state);
+        String inputText = readAllText(inputImg, w, h);
+        Assert.assertTrue("输入弹窗应显示标题", inputText.contains("设置业务包前缀"));
+        Assert.assertTrue("输入弹窗应回显预填内容", inputText.contains("com.a.order,com.b.pay,cn.c"));
+
+        state.setOtlpAppPackagesFromInput("   ");
+        Assert.assertTrue(state.getOtlpAppPackages().isEmpty());
     }
 
     private static String readRowText(TextImage img, int row, int width) {
